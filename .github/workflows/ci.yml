@@ -189,7 +189,20 @@ jobs:
 
       - name: Kotlin L1 tests (Robolectric)
         working-directory: apps/android
-        run: ./gradlew testDebugUnitTest --console=plain
+        shell: bash
+        run: |
+          set +e
+          ./gradlew testDebugUnitTest --console=plain 2>&1 | tee /tmp/android-test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # Surface both Gradle errors and individual test failures in the
+            # check run, even where the full Actions logs cannot be fetched.
+            report=$(python3 -c 'import glob, xml.etree.ElementTree as E; files = glob.glob("app/build/test-results/testDebugUnitTest/*.xml"); failures = [(case.get("classname", ""), case.get("name", ""), (failure.text or failure.get("message", ""))[:3000]) for f in files for case in E.parse(f).iter("testcase") for failure in case.findall("failure")]; print("\n".join("%s.%s: %s" % item for item in failures[:5]))')
+            tail_text=$(tail -60 /tmp/android-test.log)
+            body=$(printf '%s\n%s' "$report" "$tail_text" | tail -c 12000 | sed -e 's/%/%25/g' -e ':a;N;$!ba;s/\n/%0A/g' -e 's/\r/%0D/g')
+            echo "::error::Android test failure (exit $status)%0A$body"
+          fi
+          exit "$status"
 
       - uses: actions/upload-artifact@v4
         if: always()
