@@ -40,6 +40,14 @@ android {
         unitTests {
             // Robolectric needs merged resources/manifest to boot the app.
             includeAndroidResources = true
+            // The SDK sandbox is fetched separately by Robolectric, not by
+            // Gradle. Use Maven Central's canonical endpoint (as mavenCentral()
+            // above does) instead of repo1.maven.org, which can be unavailable
+            // on CI runners. An explicit JVM property still allows a mirror.
+            all {
+                systemProperty 'robolectric.dependency.repo.url',
+                    System.getProperty('robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2')
+            }
         }
     }
 }
