@@ -75,7 +75,8 @@ fn try_recv_returns_none_on_wouldblock_and_recovers_from_eintr() {
     let pkt = minimal_ipv4_packet(28);
     {
         let mut st = fake.0.lock().unwrap();
-        st.rx.push_back(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        st.rx
+            .push_back(Err(io::Error::from(io::ErrorKind::Interrupted)));
         st.rx.push_back(Ok(pkt.clone()));
     }
     let mut tun = LinuxTun::with_ops(fake);

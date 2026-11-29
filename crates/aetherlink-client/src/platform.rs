@@ -707,7 +707,8 @@ mod linux_real {
             for cmd in linux::default_via_tun_cmds("aether0") {
                 linux::run_checked("ip", &cmd)?;
             }
-            self.added_routes.push(("0.0.0.0/1".to_string(), gw.clone()));
+            self.added_routes
+                .push(("0.0.0.0/1".to_string(), gw.clone()));
             self.added_routes.push(("128.0.0.0/1".to_string(), gw));
             Ok(())
         }
@@ -808,11 +809,15 @@ impl Platform for RealPlatform {
     }
 
     fn snapshot(&mut self) -> Result<Snapshot> {
-        Err(pending("snapshot requires desktop OS (use Android VpnService)"))
+        Err(pending(
+            "snapshot requires desktop OS (use Android VpnService)",
+        ))
     }
 
     fn tun_up(&mut self, _name: &str, _addr: Ipv4Addr, _mtu: u32) -> Result<()> {
-        Err(pending("tun_up requires desktop OS (use Android VpnService)"))
+        Err(pending(
+            "tun_up requires desktop OS (use Android VpnService)",
+        ))
     }
 }
 

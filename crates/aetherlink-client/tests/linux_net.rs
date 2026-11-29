@@ -169,7 +169,10 @@ fn lan_gateway_and_ipv6_builders_cover_hotspot_nat_mss_dns_and_kill_switch() {
         .any(|c| c.windows(2).any(|w| w == ["-i", "eth0"]) && c.iter().any(|a| a == "RETURN")));
     let dnat_count = gw
         .iter()
-        .filter(|c| c.windows(2).any(|w| w == ["--to-destination", "10.255.0.1:53"]))
+        .filter(|c| {
+            c.windows(2)
+                .any(|w| w == ["--to-destination", "10.255.0.1:53"])
+        })
         .count();
     assert_eq!(dnat_count, 2, "expected both UDP and TCP :53 DNAT");
 }

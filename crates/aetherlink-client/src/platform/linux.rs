@@ -87,7 +87,13 @@ pub fn parse_ip_route(output: &str) -> Result<LinuxRouteTable> {
         let first = tokens[0];
         if matches!(
             first,
-            "local" | "broadcast" | "unreachable" | "blackhole" | "prohibit" | "throw" | "multicast"
+            "local"
+                | "broadcast"
+                | "unreachable"
+                | "blackhole"
+                | "prohibit"
+                | "throw"
+                | "multicast"
         ) {
             continue;
         }
@@ -838,10 +844,9 @@ mod exec {
             if let Ok(meta) = std::fs::symlink_metadata(resolv_path) {
                 if meta.file_type().is_symlink() {
                     if let Ok(target) = std::fs::read_link(resolv_path) {
-                        std::fs::write(&sym_path, target.to_string_lossy().as_bytes())
-                            .map_err(|e| {
-                                ClientError::PlatformError(format!("backup resolv symlink: {e}"))
-                            })?;
+                        std::fs::write(&sym_path, target.to_string_lossy().as_bytes()).map_err(
+                            |e| ClientError::PlatformError(format!("backup resolv symlink: {e}")),
+                        )?;
                     }
                 }
                 if let Ok(existing) = std::fs::read(resolv_path) {
@@ -863,9 +868,8 @@ mod exec {
         }
 
         let body = format_resolv_conf(&[dns.to_string()]);
-        std::fs::write(resolv_path, body).map_err(|e| {
-            ClientError::PlatformError(format!("write /etc/resolv.conf: {e}"))
-        })?;
+        std::fs::write(resolv_path, body)
+            .map_err(|e| ClientError::PlatformError(format!("write /etc/resolv.conf: {e}")))?;
         Ok(())
     }
 
@@ -903,9 +907,8 @@ mod exec {
         }
 
         if bak_path.exists() {
-            let saved = std::fs::read(&bak_path).map_err(|e| {
-                ClientError::PlatformError(format!("read resolv.conf backup: {e}"))
-            })?;
+            let saved = std::fs::read(&bak_path)
+                .map_err(|e| ClientError::PlatformError(format!("read resolv.conf backup: {e}")))?;
             let _ = std::fs::remove_file(resolv_path);
             std::fs::write(resolv_path, saved).map_err(|e| {
                 ClientError::PlatformError(format!("restore /etc/resolv.conf: {e}"))
