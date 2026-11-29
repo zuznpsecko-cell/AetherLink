@@ -301,7 +301,7 @@ fn rollback_plan_reverses_lan_gateway_and_persists_in_up_state() {
     let dir = std::env::temp_dir();
     let path = dir.join(format!("aether_lan_gw_{}.json", std::process::id()));
     let state = UpState {
-        snapshot: Snapshot::empty(),
+        snapshot: sample_snapshot(),
         applied: vec![
             AppliedChange::Ipv6Block,
             AppliedChange::TunUp("aether0".to_string()),

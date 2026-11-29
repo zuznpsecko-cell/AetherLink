@@ -196,13 +196,9 @@ impl RealLinuxTunFd {
             )));
         }
 
-        // SAFETY: static NUL-terminated path "/dev/net/tun\0".
-        let fd = unsafe {
-            libc::open(
-                b"/dev/net/tun\0".as_ptr().cast::<libc::c_char>(),
-                libc::O_RDWR | libc::O_CLOEXEC,
-            )
-        };
+        let path = c"/dev/net/tun";
+        // SAFETY: `path` is a static NUL-terminated C string literal.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
         if fd < 0 {
             let err = io::Error::last_os_error();
             return Err(NetstackError::TunError(format!(
