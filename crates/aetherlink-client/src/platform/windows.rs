@@ -63,23 +63,24 @@ pub fn parse_route_print(output: &str) -> Result<RouteTable> {
         let Ok(mask_ip) = cols[1].parse::<Ipv4Addr>() else {
             continue;
         };
-        let Ok(iface_ip) = cols[3].parse::<Ipv4Addr>() else {
-            continue;
-        };
+        // On-link labels are localized and may contain spaces. Once the
+        // destination and mask are valid, retain the row even if the gateway
+        // is text: the first following IPv4 is then the interface address.
+        // Silently dropping an unfamiliar row can hide a VPN-bypassing route.
+        let gateway = cols[2].parse::<Ipv4Addr>().ok();
+        let iface_ip = if gateway.is_some() {
+            cols.get(3).and_then(|v| v.parse::<Ipv4Addr>().ok())
+        } else {
+            cols[2..].iter().find_map(|v| v.parse::<Ipv4Addr>().ok())
+        }
+        .ok_or_else(|| ClientError::PlatformError(format!("cannot parse route row: {line}")))?;
         let prefix = mask_prefix(mask_ip);
         let dest = if dest_ip.is_unspecified() && prefix == 0 {
             "default".to_string()
         } else {
             format!("{dest_ip}/{prefix}")
         };
-        let via = if cols[2].eq_ignore_ascii_case("on-link") {
-            iface_ip.to_string()
-        } else {
-            if cols[2].parse::<Ipv4Addr>().is_err() {
-                continue;
-            }
-            cols[2].to_string()
-        };
+        let via = gateway.unwrap_or(iface_ip).to_string();
         if dest == "default" {
             default_gateway = cols[2].parse().ok();
             default_iface_ip = Some(iface_ip);
@@ -446,4 +447,38 @@ pub fn read_ipconfig_text() -> Result<String> {
 /// Run `ipconfig /all` and return DNS servers (read-only, no privileges needed).
 pub fn read_dns() -> Result<Vec<String>> {
     Ok(parse_ipconfig(&read_ipconfig_text()?).0)
+}
+
+/// Install and verify a persistent outbound IPv6 block in the effective policy.
+/// Refuse to start if Windows Firewall or local policy merging is disabled.
+/// The lifecycle journals the intent before this command, for crash recovery.
+#[must_use]
+pub fn ipv6_block_args() -> Vec<String> {
+    let script = r#"$ErrorActionPreference = 'Stop';
+$profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore);
+if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) { throw 'Windows Firewall profiles must be enabled and allow local rules' }
+if (Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object Name -eq 'AetherLink-Block-IPv6') { throw 'AetherLink IPv6 rule already exists; run cleanup' }
+New-NetFirewallRule -Name 'AetherLink-Block-IPv6' -DisplayName 'AetherLink: block IPv6 while connected' -Direction Outbound -Action Block -RemoteAddress '::/0' -Profile Any -Enabled True -PolicyStore PersistentStore | Out-Null;
+$rule = Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore ActiveStore -ErrorAction Stop;
+if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'IPv6 rule is not active' }"#;
+    vec![
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        script.into(),
+    ]
+}
+
+/// Remove only the rule owned by AetherLink, including after a failed setup.
+#[must_use]
+pub fn ipv6_unblock_args() -> Vec<String> {
+    let script = r#"$ErrorActionPreference = 'Stop';
+$rule = Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object Name -eq 'AetherLink-Block-IPv6';
+if ($rule) { $rule | Remove-NetFirewallRule -ErrorAction Stop }"#;
+    vec![
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        script.into(),
+    ]
 }

@@ -16,7 +16,7 @@ use rustls::client::danger::ServerCertVerifier;
 
 use crate::config::ClientConfig;
 use crate::platform::Platform;
-use crate::routing::Matcher;
+use crate::routing::{Action, Matcher, Ruleset};
 use crate::{ClientError, Result};
 use aetherlink_core::{session, tls};
 use aetherlink_netstack::tun::{previous_gateway, AppliedChange, Snapshot, UpState};
@@ -60,6 +60,89 @@ fn snapshot_has_tunnel_dns(snap: &Snapshot) -> bool {
     snap.dns_servers
         .iter()
         .any(|s| s == &VIRTUAL_DNS_IP.to_string())
+}
+
+// Windows route selection is longest-prefix-first, not the rule engine's
+// priority-first policy. Refuse combinations we cannot represent faithfully
+// rather than install a bypass for traffic explicitly marked as tunnel.
+fn ip_interval(matcher: &Matcher) -> Option<(u32, u32)> {
+    match matcher {
+        Matcher::Ip(ip) => Some((u32::from(*ip), u32::from(*ip))),
+        Matcher::Cidr(base, prefix) => {
+            let mask = if *prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            let lo = u32::from(*base) & mask;
+            Some((lo, lo | !mask))
+        }
+        Matcher::IpRange(lo, hi) => Some((u32::from(*lo), u32::from(*hi))),
+        Matcher::Domain(_) | Matcher::Suffix(_) => None,
+    }
+}
+
+fn overlaps(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 <= b.1 && b.0 <= a.1
+}
+
+fn validate_desktop_routes(rules: &Ruleset, snap: &Snapshot) -> Result<()> {
+    for rule in rules.rules() {
+        rule.validate()?;
+    }
+    let direct: Vec<_> = rules
+        .rules()
+        .iter()
+        .filter(|r| r.action == Action::Direct)
+        .filter_map(|r| ip_interval(&r.matcher))
+        .collect();
+    let tunnel: Vec<_> = rules
+        .rules()
+        .iter()
+        .filter(|r| r.action == Action::Tunnel)
+        .filter_map(|r| ip_interval(&r.matcher))
+        .collect();
+    if tunnel
+        .iter()
+        .any(|t| direct.iter().any(|d| overlaps(*t, *d)))
+    {
+        return Err(ClientError::RoutingError(
+            "overlapping direct and tunnel IP rules cannot be enforced safely".to_string(),
+        ));
+    }
+    // Existing on-link routes can outrank the tunnel's two /1s.  Do not
+    // silently claim a specific tunnel rule or disabled LAN bypass works.
+    let mut protected = tunnel;
+    if !rules.include_private_lan_direct {
+        for (base, prefix) in [
+            (Ipv4Addr::new(10, 0, 0, 0), 8),
+            (Ipv4Addr::new(172, 16, 0, 0), 12),
+            (Ipv4Addr::new(192, 168, 0, 0), 16),
+        ] {
+            protected.push(ip_interval(&Matcher::Cidr(base, prefix)).expect("valid CIDR"));
+        }
+    }
+    for route in &snap.routes {
+        if route.dest == "default" {
+            continue;
+        }
+        let Ok(net) = route.dest.parse::<ipnet::Ipv4Net>() else {
+            continue;
+        };
+        // Loopback and the tunnel endpoint are never sent to the physical WAN.
+        if net.addr().is_loopback() {
+            continue;
+        }
+        let interval =
+            ip_interval(&Matcher::Cidr(net.addr(), net.prefix_len())).expect("valid CIDR");
+        if protected.iter().any(|p| overlaps(*p, interval)) {
+            return Err(ClientError::RoutingError(format!(
+                "existing route {} can bypass the tunnel; remove it or enable LAN direct",
+                route.dest
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Bring the tunnel up against `platform`. Idempotent only via `Client`;
@@ -111,6 +194,13 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         }
         aetherlink_netstack::debug_log("up: stale tunnel DNS repaired");
     }
+    validate_desktop_routes(&config.rules, &snap)?;
+    // Quickstart hosts may not have run the platform installer yet. The
+    // recovery journal must be writable before the firewall is touched.
+    if let Some(parent) = state_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ClientError::PlatformError(format!("state directory: {e}")))?;
+    }
     aetherlink_netstack::debug_log("up: snapshot ok");
     // Applied-change log, persisted after every mutation so a crash mid-up
     // still leaves a replayable state file (DNS target = up-time iface,
@@ -134,9 +224,21 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             dns_iface: platform.captured_iface().unwrap_or_default(),
             tun_ifindex: platform.tun_ifindex(),
         };
-        let _ = platform.restore_applied(&state);
-        let _ = std::fs::remove_file(&state_path);
+        if platform.restore_applied(&state).is_ok() {
+            let _ = std::fs::remove_file(&state_path);
+        }
     };
+    // Journal BEFORE creating the persistent firewall rule: even a crash
+    // inside the command must leave enough information for cleanup.
+    applied.push(AppliedChange::Ipv6Block);
+    if let Err(e) = persist(&applied, None) {
+        let _ = std::fs::remove_file(&state_path);
+        return Err(e);
+    }
+    if let Err(e) = platform.block_ipv6() {
+        failed(platform, &applied);
+        return Err(e);
+    }
     // 3. TUN device.
     if let Err(e) = platform.tun_up("aether0", CLIENT_TUN_IP, config.mtu) {
         failed(platform, &applied);
@@ -165,6 +267,9 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     }
     // 6. IP-family direct rules (domain/suffix enforced at dial time).
     for rule in config.rules.rules() {
+        if rule.action != Action::Direct {
+            continue;
+        }
         let dest = match &rule.matcher {
             Matcher::Ip(ip) => ip.to_string(),
             Matcher::Cidr(base, prefix) => format!("{base}/{prefix}"),
@@ -220,7 +325,12 @@ pub fn down(platform: &mut dyn Platform) -> Result<()> {
         Ok(state) => {
             match platform.restore_applied(&state) {
                 Ok(()) => aetherlink_netstack::debug_log("down: replay ok"),
-                Err(e) => aetherlink_netstack::debug_log(&format!("down: replay issues: {e}")),
+                Err(e) => {
+                    aetherlink_netstack::debug_log(&format!("down: replay issues: {e}"));
+                    if state.applied.contains(&AppliedChange::Ipv6Block) {
+                        return Err(e);
+                    }
+                }
             }
             let _ = std::fs::remove_file(&path);
         }

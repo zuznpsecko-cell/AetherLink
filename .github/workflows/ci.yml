@@ -66,6 +66,9 @@ jobs:
           fi
           exit "$status"
 
+      - name: Server config installer regression tests
+        run: bash deploy/linux/tests/install-server-config.sh
+
       - name: Full Rust workspace tests
         run: cargo test --locked --workspace
 

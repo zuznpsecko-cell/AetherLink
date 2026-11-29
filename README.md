@@ -131,7 +131,13 @@ Hosts (.NET, Kotlin) talk to `aetherlink_core` through a C ABI
   `h2,http/1.1`, the server only `http/1.1` (DEC-007 amendment).
 
 - **IPv4 only.** IPv6 targets are parsed but dropped: dial targets are built as
-  `"{addr}:{port}"`, which is not a valid IPv6 literal.
+  `"{addr}:{port}"`, which is not a valid IPv6 literal. On Windows the client
+  installs an outbound IPv6 firewall block while up; all Windows Firewall
+  profiles must be enabled and local rules allowed. Changes to firewall policy
+  while connected can invalidate that protection; verify it on the target host.
+- **Desktop routing restrictions.** Conflicting `direct`/`tunnel` IP rules are
+  rejected rather than applied with incorrect priority. Disabling LAN-direct
+  also fails closed when an existing LAN route would bypass the tunnel.
 - **No rekey / per-stream keys.** `generation` removes nonce reuse; it adds no
   forward secrecy or compartmentalisation (DEC-014 non-goals).
 - **`kill_switch` and `restore_on_exit` are parsed but not enforced** by the

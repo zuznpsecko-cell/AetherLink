@@ -24,6 +24,8 @@ use crate::{ClientError, Result};
 pub enum Step {
     /// Hostname resolution.
     Resolve,
+    /// IPv6 firewall protection.
+    Ipv6Block,
     /// TUN device creation.
     TunUp,
     /// Server-IP pin route.
@@ -34,6 +36,8 @@ pub enum Step {
     DefaultViaTun,
     /// DNS forcing.
     DnsForce,
+    /// Restore failure injection.
+    Restore,
 }
 
 fn pending(what: &str) -> ClientError {
@@ -74,6 +78,11 @@ pub trait Platform: Send {
 
     /// Capture pre-up routes + DNS.
     fn snapshot(&mut self) -> Result<Snapshot>;
+
+    /// Block outbound IPv6 before exposing an IPv4-only tunnel.
+    fn block_ipv6(&mut self) -> Result<()> {
+        Err(pending("block_ipv6"))
+    }
 
     /// Create + address the TUN device.
     fn tun_up(&mut self, name: &str, addr: Ipv4Addr, mtu: u32) -> Result<()>;
@@ -198,6 +207,27 @@ fn run(prog: &str, args: &[String]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+// Route deletion is idempotent: a previous cleanup may have removed a row
+// before another operation failed. Never mistake an unqueryable table for an
+// absent route, or cleanup could discard the recovery log.
+fn delete_route_if_present(args: &[String], dest: &str, gateway: &str) -> Result<()> {
+    match run("route", args) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let table = windows::read_route_table()?;
+            if table
+                .routes
+                .iter()
+                .any(|r| r.dest == dest && r.via == gateway)
+            {
+                Err(error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Resolve the local interface name owning `iface_ip` via ipconfig.
 fn iface_name_for(iface_ip: Ipv4Addr) -> Result<String> {
     let out = windows::read_ipconfig_text()?;
@@ -293,6 +323,13 @@ impl Platform for RealPlatform {
             dns_servers: dns,
         })
     }
+    fn block_ipv6(&mut self) -> Result<()> {
+        if !cfg!(windows) {
+            return Err(pending("IPv6 protection is implemented on Windows only"));
+        }
+        run("powershell.exe", &windows::ipv6_block_args()).map(|_| ())
+    }
+
     fn tun_up(&mut self, name: &str, addr: Ipv4Addr, mtu: u32) -> Result<()> {
         // Open first: the session must be alive while netsh works below,
         // and the handle is stored (not dropped) so the device stays up.
@@ -453,9 +490,12 @@ impl Platform for RealPlatform {
         let mut issues: Vec<String> = Vec::new();
         for op in rollback_plan(&state.applied) {
             let r = match &op {
+                RestoreOp::RemoveIpv6Block => {
+                    run("powershell.exe", &windows::ipv6_unblock_args()).map(|_| ())
+                }
                 RestoreOp::RemoveDefaultViaTun => {
-                    // Current shape (two /1s, if-bound) plus the legacy 0.0.0.0/0 shape
-                    // (pre-/1 clients and manual runs): delete best-effort.
+                    // Current shape: two /1s, if-bound. The legacy /0 was
+                    // never recorded separately and is only best-effort.
                     // The ifIndex rides from the state file (crash path has no
                     // live handle) with a live-handle fallback.
                     let gw = crate::lifecycle::VIRTUAL_DNS_IP.to_string();
@@ -467,7 +507,7 @@ impl Platform for RealPlatform {
                             None => windows::route_delete_args(dest, &gw),
                         };
                         match built {
-                            Ok(args) => match run("route", &args) {
+                            Ok(args) => match delete_route_if_present(&args, dest, &gw) {
                                 Ok(_) => {
                                     aetherlink_netstack::debug_log(&format!(
                                         "replay: del default {dest} ok"
@@ -477,11 +517,15 @@ impl Platform for RealPlatform {
                                     aetherlink_netstack::debug_log(&format!(
                                         "replay: del default {dest}: {e}"
                                     ));
-                                    last = Err(e);
+                                    if dest != "0.0.0.0/0" {
+                                        last = Err(e);
+                                    }
                                 }
                             },
                             Err(e) => {
-                                last = Err(e);
+                                if dest != "0.0.0.0/0" {
+                                    last = Err(e);
+                                }
                             }
                         }
                     }
@@ -501,7 +545,7 @@ impl Platform for RealPlatform {
                                 continue;
                             };
                             match windows::route_delete_args(&cidr, &gw.to_string()) {
-                                Ok(args) => run("route", &args).map(|_| ()),
+                                Ok(args) => delete_route_if_present(&args, &cidr, &gw.to_string()),
                                 Err(e) => Err(e),
                             }
                         }
@@ -616,6 +660,13 @@ impl FakePlatform {
         }
     }
 
+    /// Add a pre-existing route for policy validation tests.
+    #[must_use]
+    pub fn with_route(mut self, dest: &str, via: &str) -> Self {
+        self.routes.insert(dest.to_string(), via.to_string());
+        self
+    }
+
     /// Backend with preset DNS servers (stale-state simulations).
     #[must_use]
     pub fn with_dns(mut self, dns: Vec<String>) -> Self {
@@ -701,6 +752,12 @@ impl Platform for FakePlatform {
         })
     }
 
+    fn block_ipv6(&mut self) -> Result<()> {
+        self.fail(Step::Ipv6Block)?;
+        self.log.push("apply:block_ipv6".to_string());
+        Ok(())
+    }
+
     fn tun_up(&mut self, name: &str, _addr: Ipv4Addr, _mtu: u32) -> Result<()> {
         self.fail(Step::TunUp)?;
         self.tun = true;
@@ -751,6 +808,7 @@ impl Platform for FakePlatform {
     }
 
     fn restore(&mut self, snap: &Snapshot) -> Result<()> {
+        self.fail(Step::Restore)?;
         self.routes = snap
             .routes
             .iter()
