@@ -20,6 +20,8 @@ GUI_ARGS=()
 for arg in "$@"; do
     if [[ "$arg" == "--build-only" ]]; then
         BUILD_ONLY="true"
+    elif [[ "$arg" != -* && -f "$arg" ]]; then
+        GUI_ARGS+=("$(realpath "$arg")")
     else
         GUI_ARGS+=("$arg")
     fi

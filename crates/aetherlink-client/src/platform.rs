@@ -161,6 +161,9 @@ pub struct RealPlatform {
     /// Physical default interface captured at `snapshot` time.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     default_iface: Option<String>,
+    /// Pre-tunnel resolved & route-pinned server IP (`attach_transport` dials this
+    /// directly so post-`force_dns` connect never queries `10.255.0.1` before the pump starts).
+    pinned_server: Option<IpAddr>,
     /// Live TUN session (`Arc<Mutex>` so pump threads can borrow it after attach).
     tun: Option<Arc<Mutex<aetherlink_netstack::tun::TunInterface>>>,
 }
@@ -170,6 +173,12 @@ impl RealPlatform {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Pre-tunnel resolved & kernel-pinned server IP, if `pin_route` succeeded.
+    #[must_use]
+    pub fn pinned_server_ip(&self) -> Option<IpAddr> {
+        self.pinned_server
     }
 
     /// Shared handle to the live TUN device, if up (for pump attach).
@@ -397,6 +406,7 @@ mod win_real {
         }
 
         fn tun_down(&mut self) -> Result<()> {
+            self.pinned_server = None;
             self.drop_tun()
         }
 
@@ -412,6 +422,7 @@ mod win_real {
         }
 
         fn pin_route(&mut self, dest: IpAddr, via: Ipv4Addr) -> Result<()> {
+            let server_ip = dest;
             let dest = match dest {
                 IpAddr::V4(ip) => format!("{ip}/32"),
                 IpAddr::V6(_) => {
@@ -422,6 +433,7 @@ mod win_real {
             };
             let args = windows::route_add_args(&dest, &via.to_string())?;
             tolerate_exists(run("route", &args), &format!("pin {dest}"))?;
+            self.pinned_server = Some(server_ip);
             self.added_routes.push((dest, via.to_string()));
             Ok(())
         }
@@ -477,6 +489,7 @@ mod win_real {
         }
 
         fn restore(&mut self, snap: &Snapshot) -> Result<()> {
+            self.pinned_server = None;
             let mut added = std::mem::take(&mut self.added_routes);
             added.reverse();
             for (dest, gw) in added {
@@ -653,6 +666,7 @@ mod linux_real {
         }
 
         fn tun_down(&mut self) -> Result<()> {
+            self.pinned_server = None;
             let res = self.drop_tun();
             if std::path::Path::new("/sys/class/net/aether0").exists() {
                 let _ = linux::run_checked("ip", &linux::tun_del_args("aether0"));
@@ -682,6 +696,7 @@ mod linux_real {
             };
             let args = linux::route_replace_args(&cidr, via, self.default_iface.as_deref());
             linux::run_checked("ip", &args)?;
+            self.pinned_server = Some(dest);
             self.added_routes.push((cidr, via.to_string()));
             Ok(())
         }
@@ -726,6 +741,7 @@ mod linux_real {
         }
 
         fn restore(&mut self, snap: &Snapshot) -> Result<()> {
+            self.pinned_server = None;
             let mut added = std::mem::take(&mut self.added_routes);
             added.reverse();
             for (dest, _) in added {

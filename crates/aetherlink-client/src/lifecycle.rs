@@ -163,7 +163,29 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         ));
     }
     // 1. Resolve once, pre-tunnel (a single system-DNS use is allowed here).
-    let ips = platform.resolve_host(host)?;
+    // If a crashed run left system DNS pointing at `10.255.0.1` without a state
+    // file, `resolve_host` fails until the adapter's DHCP DNS is restored.
+    let ips = match platform.resolve_host(host) {
+        Ok(ips) => ips,
+        Err(first_err) => {
+            let Ok(stale_snap) = platform.snapshot() else {
+                return Err(first_err);
+            };
+            if !snapshot_has_tunnel_dns(&stale_snap) {
+                return Err(first_err);
+            }
+            let iface = platform.captured_iface().unwrap_or_default();
+            aetherlink_netstack::debug_log(&format!(
+                "up: resolve failed under stale tunnel DNS (iface={iface}), resetting to DHCP"
+            ));
+            if platform.reset_dns_dhcp(&iface).is_err() {
+                return Err(ClientError::StaleState(
+                    "stale tunnel DNS blocked host resolution: run down/cleanup first".to_string(),
+                ));
+            }
+            platform.resolve_host(host)?
+        }
+    };
     let server_ip = ips
         .iter()
         .find(|ip| ip.is_ipv4())

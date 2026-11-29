@@ -181,7 +181,8 @@ public sealed class HotspotTests : IDisposable
         Assert.Single(hotspot.Calls);
         Assert.Contains("share_lan: true", File.ReadAllText(path));
 
-        // Shutdown stops active hotspot when RestoreOnExit is true.
+        // Shutdown stops active hotspot once (idempotent across Closing + ProcessExit).
+        vm.Shutdown(TimeSpan.FromSeconds(2));
         vm.Shutdown(TimeSpan.FromSeconds(2));
         Assert.Equal(2, hotspot.Calls.Count);
         Assert.Equal("stop", hotspot.Calls[1]);

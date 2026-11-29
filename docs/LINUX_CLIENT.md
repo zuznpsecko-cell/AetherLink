@@ -78,7 +78,7 @@ sudo apt-get install -y iw rfkill hostapd dnsmasq
    ```
 3. Запустите туннель:
    ```bash
-   ./scripts/run_client_ubuntu.sh configs/client.local.yaml
+   sudo ./scripts/run_client_ubuntu.sh configs/client.local.yaml
    ```
 4. Проверка статуса и остановка точки доступа:
    ```bash

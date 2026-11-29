@@ -411,3 +411,25 @@ fn share_lan_gateway_applies_persists_and_rolls_back_on_failure() {
     assert!(!working.lan_gateway_active());
     assert!(!path.exists());
 }
+
+#[test]
+fn dial_config_for_pinned_rewrites_server_addr_and_preserves_outer_sni() {
+    use std::net::{IpAddr, Ipv4Addr};
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "vpn.example.com:8443",
+        "outer_sni": "cdn.example.com",
+        "psk": "test-psk-32-bytes-long-exactly!!"
+    }))
+    .expect("parse cfg");
+
+    let dialed = aetherlink_client::Client::dial_config_for_pinned(
+        &cfg,
+        Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42))),
+    );
+    assert_eq!(dialed.server_addr, "203.0.113.42:8443");
+    assert_eq!(dialed.outer_sni, "cdn.example.com");
+
+    let unpinned = aetherlink_client::Client::dial_config_for_pinned(&cfg, None);
+    assert_eq!(unpinned.server_addr, "vpn.example.com:8443");
+    assert_eq!(unpinned.outer_sni, "cdn.example.com");
+}

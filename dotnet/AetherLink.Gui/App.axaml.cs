@@ -26,7 +26,10 @@ public partial class App : Application
         Services.GuiLog.Init();
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            _vm = new MainViewModel();
+            var cfgArg = desktop.Args?.FirstOrDefault(a => !a.StartsWith('-') && File.Exists(a));
+            _vm = cfgArg is null
+                ? new MainViewModel()
+                : new MainViewModel(new TunnelService(), cfgArg);
             var window = new MainWindow { DataContext = _vm };
             // Bounded teardown: down() can wait on an in-flight up() and on
             // pump joins; the window must still close (a missed teardown is

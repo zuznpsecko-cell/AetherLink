@@ -784,9 +784,10 @@ public partial class MainViewModel : ViewModelBase
         SaveConfig();
         if (HotspotRunning && _config.FullTunnel.RestoreOnExit)
         {
+            HotspotRunning = false;
             try
             {
-                _hotspot.StopAsync().Wait(timeout);
+                Task.Run(() => _hotspot.StopAsync()).Wait(timeout);
             }
             catch (Exception ex)
             {

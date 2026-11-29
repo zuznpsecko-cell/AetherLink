@@ -157,6 +157,26 @@ impl Client {
         }
     }
 
+    /// Build a transport dial config whose `server_addr` uses `pinned_ip` (when
+    /// resolved & pinned by `up`) while preserving `outer_sni` for TLS SNI +
+    /// certificate hostname verification. Avoids deadlocking on `10.255.0.1`
+    /// DNS before the pump is running and avoids round-robin A-record drift.
+    #[must_use]
+    pub fn dial_config_for_pinned(
+        config: &config::ClientConfig,
+        pinned_ip: Option<std::net::IpAddr>,
+    ) -> config::ClientConfig {
+        let mut dial_cfg = config.clone();
+        if let Some(ip) = pinned_ip {
+            if let Some((_, port_str)) = config.server_addr.rsplit_once(':') {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    dial_cfg.server_addr = std::net::SocketAddr::new(ip, port).to_string();
+                }
+            }
+        }
+        dial_cfg
+    }
+
     /// Attach the live transport: connect (TLS+AUTH) and pump TUN<->session.
     ///
     /// Requires a prior `up()` holding the TUN handle. Fails closed (no
@@ -176,8 +196,9 @@ impl Client {
             .platform
             .tun_handle()
             .ok_or_else(|| ClientError::PlatformError("no live TUN (up first)".to_string()))?;
-        let tunnel = lifecycle::connect(&self.config, verifier.clone())?;
-        let mut reconnect_cfg = self.config.clone();
+        let dial_cfg = Self::dial_config_for_pinned(&self.config, self.platform.pinned_server_ip());
+        let tunnel = lifecycle::connect(&dial_cfg, verifier.clone())?;
+        let mut reconnect_cfg = dial_cfg;
         if let Ok(peer) = tunnel.stream.sock.peer_addr() {
             reconnect_cfg.server_addr = peer.to_string();
         }

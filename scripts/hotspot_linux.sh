@@ -28,7 +28,9 @@ export LC_ALL=C
 STATE_DIR="${AETHERLINK_HOTSPOT_STATE_DIR:-/run/aetherlink-hotspot}"
 STATE_FILE="${STATE_DIR}/state.env"
 NM_CON_NAME="AetherLink-Hotspot"
+AP_IN_CHAIN="AETHERLINK_AP_IN"
 GUARD_CHAIN="AETHERLINK_AP_GUARD"
+GUARD6_CHAIN="AETHERLINK_AP_GUARD6"
 AP_NAT_CHAIN="AETHERLINK_AP_NAT"
 AP_DNS_CHAIN="AETHERLINK_AP_DNS"
 
@@ -125,10 +127,22 @@ remove_chain() {
 }
 
 remove_ap_firewall() {
-    command -v iptables >/dev/null 2>&1 || return 0
-    remove_chain nat PREROUTING "$AP_DNS_CHAIN"
-    remove_chain nat POSTROUTING "$AP_NAT_CHAIN"
-    remove_chain filter FORWARD "$GUARD_CHAIN"
+    if command -v iptables >/dev/null 2>&1; then
+        remove_chain nat PREROUTING "$AP_DNS_CHAIN"
+        remove_chain nat POSTROUTING "$AP_NAT_CHAIN"
+        remove_chain filter FORWARD "$GUARD_CHAIN"
+        remove_chain filter INPUT "$AP_IN_CHAIN"
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        local i
+        for i in 1 2 3 4 5; do
+            ip6tables -w 5 -D FORWARD -j "$GUARD6_CHAIN" >/dev/null 2>&1 || break
+        done
+        if ip6tables -w 5 -L "$GUARD6_CHAIN" -n >/dev/null 2>&1; then
+            ip6tables -w 5 -F "$GUARD6_CHAIN" >/dev/null 2>&1 || true
+            ip6tables -w 5 -X "$GUARD6_CHAIN" >/dev/null 2>&1 || true
+        fi
+    fi
 }
 
 install_ap_firewall() {
@@ -136,6 +150,13 @@ install_ap_firewall() {
     sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv4/ip_forward
 
     remove_ap_firewall
+
+    # 0. Allow DHCP (:67/:68) & ICMP on ap_iface even when host UFW/firewalld drops INPUT
+    iptables -w 5 -N "$AP_IN_CHAIN" 2>/dev/null || true
+    iptables -w 5 -F "$AP_IN_CHAIN"
+    iptables -w 5 -A "$AP_IN_CHAIN" -i "$ap_iface" -p udp --dport 67:68 -j ACCEPT
+    iptables -w 5 -A "$AP_IN_CHAIN" -i "$ap_iface" -p icmp -j ACCEPT
+    iptables -w 5 -I INPUT 1 -j "$AP_IN_CHAIN"
 
     # 1. FORWARD guard for wireless clients on ap_iface
     iptables -w 5 -N "$GUARD_CHAIN" 2>/dev/null || true
@@ -149,6 +170,14 @@ install_ap_firewall() {
         iptables -w 5 -A "$GUARD_CHAIN" -i "$wan_iface" -o "$ap_iface" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
     fi
     iptables -w 5 -I FORWARD 1 -j "$GUARD_CHAIN"
+
+    # 1b. Block IPv6 forwarding from ap_iface even if VPN is temporarily down
+    if command -v ip6tables >/dev/null 2>&1 && [[ -d /proc/sys/net/ipv6 ]]; then
+        ip6tables -w 5 -N "$GUARD6_CHAIN" 2>/dev/null || true
+        ip6tables -w 5 -F "$GUARD6_CHAIN"
+        ip6tables -w 5 -A "$GUARD6_CHAIN" -i "$ap_iface" -j REJECT
+        ip6tables -w 5 -I FORWARD 1 -j "$GUARD6_CHAIN"
+    fi
 
     # 2. NAT MASQUERADE into aether0 (and WAN if allow-wan)
     iptables -w 5 -t nat -N "$AP_NAT_CHAIN" 2>/dev/null || true
@@ -302,6 +331,10 @@ cmd_up() {
         echo "invalid --band '${band}' (expected 'bg' for 2.4GHz or 'a' for 5GHz)" >&2
         exit 2
     fi
+    if [[ ! "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(1[6-9]|2[0-9]|30)$ ]]; then
+        echo "invalid --cidr '${cidr}' (expected IPv4/16..30, e.g. 192.168.50.1/24)" >&2
+        exit 2
+    fi
 
     local wan_iface="$req_wan"
     if [[ "$wan_iface" == "auto" ]]; then
@@ -373,6 +406,7 @@ EOF
 
         cat > "${STATE_DIR}/dnsmasq.conf" <<EOF
 interface=${ap_iface}
+except-interface=lo
 bind-dynamic
 port=0
 dhcp-range=${subnet_prefix}.10,${subnet_prefix}.200,255.255.255.0,12h
