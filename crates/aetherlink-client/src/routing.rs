@@ -199,14 +199,22 @@ impl Ruleset {
     /// Default: tunnel-first, private LAN direct (§1.4).
     #[must_use]
     pub fn new() -> Self {
+        Self::with_private_lan_direct(true)
+    }
+
+    /// Create a ruleset with optional built-in LAN bypass routes.
+    #[must_use]
+    pub fn with_private_lan_direct(enabled: bool) -> Self {
         let mut rs = Self {
             rules: Vec::new(),
             default_action: Action::Tunnel,
-            include_private_lan_direct: true,
+            include_private_lan_direct: enabled,
         };
-        rs.add_cidr("lan-10", "10.0.0.0", 8, 10);
-        rs.add_cidr("lan-172", "172.16.0.0", 12, 10);
-        rs.add_cidr("lan-192", "192.168.0.0", 16, 10);
+        if enabled {
+            rs.add_cidr("lan-10", "10.0.0.0", 8, 10);
+            rs.add_cidr("lan-172", "172.16.0.0", 12, 10);
+            rs.add_cidr("lan-192", "192.168.0.0", 16, 10);
+        }
         rs
     }
 

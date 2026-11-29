@@ -149,8 +149,8 @@ impl ClientConfig {
             .and_then(|o| o.get("mtu"))
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1400) as u32;
-        let mut rules = Ruleset::new();
-        rules.include_private_lan_direct = get_bool(full, "include_private_lan_direct", true);
+        let mut rules =
+            Ruleset::with_private_lan_direct(get_bool(full, "include_private_lan_direct", true));
         if let Some(rule_docs) = doc
             .get("routing")
             .and_then(|r| r.get("rules"))

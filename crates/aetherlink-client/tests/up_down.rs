@@ -265,3 +265,109 @@ fn client_status_reflects_lifecycle() {
     assert_eq!(v["up"], true);
     assert_eq!(v["dns_mode"], "tunnel");
 }
+
+#[test]
+fn ipv6_block_is_journalled_before_tun_and_rolled_back_on_failure() {
+    use aetherlink_netstack::tun::AppliedChange;
+    let path = temp_state("ipv6-block");
+    let _ = std::fs::remove_file(&path);
+    let mut platform = FakePlatform::working(path.clone());
+    lifecycle::up(&mut platform, &test_config()).expect("up");
+    let state = aetherlink_netstack::tun::UpState::load(&path).expect("state");
+    assert_eq!(state.applied.first(), Some(&AppliedChange::Ipv6Block));
+    let block = platform
+        .call_log()
+        .iter()
+        .position(|s| s == "apply:block_ipv6")
+        .unwrap();
+    let tun = platform
+        .call_log()
+        .iter()
+        .position(|s| s.starts_with("apply:tun_up"))
+        .unwrap();
+    assert!(block < tun);
+    lifecycle::down(&mut platform).expect("down");
+    assert!(!path.exists());
+
+    let mut failing = FakePlatform::failing_at(Step::Ipv6Block, path.clone());
+    assert!(lifecycle::up(&mut failing, &test_config()).is_err());
+    assert!(!failing.tun_exists());
+    assert!(!path.exists());
+}
+
+#[test]
+fn tunnel_ip_rule_never_becomes_direct_route() {
+    let path = temp_state("tunnel-not-direct");
+    let _ = std::fs::remove_file(&path);
+    let mut platform = FakePlatform::working(path.clone());
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!",
+        "routing": {"rules": [
+            {"name":"safe", "action":"tunnel", "when":{"ip":"203.0.113.4"}}
+        ]}
+    }))
+    .unwrap();
+    lifecycle::up(&mut platform, &cfg).expect("up");
+    assert!(!platform.routes().contains_key("203.0.113.4"));
+    lifecycle::down(&mut platform).unwrap();
+}
+
+#[test]
+fn conflicting_tunnel_and_direct_rules_fail_before_mutation() {
+    let path = temp_state("overlapping-policy");
+    let _ = std::fs::remove_file(&path);
+    let mut platform = FakePlatform::working(path.clone());
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!",
+        "routing": {"rules": [
+            {"name":"direct", "action":"direct", "priority":10, "when":{"cidr":"203.0.113.0/24"}},
+            {"name":"tunnel", "action":"tunnel", "priority":100, "when":{"ip":"203.0.113.4"}}
+        ]}
+    }))
+    .unwrap();
+    assert!(lifecycle::up(&mut platform, &cfg).is_err());
+    assert_eq!(platform.applied_count(), 0);
+    assert!(!path.exists());
+}
+
+#[test]
+fn lan_bypass_disabled_removes_builtins_and_refuses_existing_lan_route() {
+    use aetherlink_client::routing::Action;
+    let path = temp_state("lan-disabled");
+    let _ = std::fs::remove_file(&path);
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!",
+        "full_tunnel": {"include_private_lan_direct": false}
+    }))
+    .unwrap();
+    assert_eq!(cfg.rules.match_action("192.168.1.4"), Action::Tunnel);
+    assert!(cfg.rules.rules().is_empty());
+    let mut platform =
+        FakePlatform::working(path.clone()).with_route("192.168.1.0/24", "192.168.1.5");
+    assert!(lifecycle::up(&mut platform, &cfg).is_err());
+    assert_eq!(platform.applied_count(), 0);
+    assert!(!path.exists());
+}
+
+#[test]
+fn ipv6_recovery_state_survives_restore_failure() {
+    use aetherlink_client::cleanup::{force_cleanup_for_with, HostKind};
+    use aetherlink_netstack::tun::{AppliedChange, Snapshot, UpState};
+    let path = temp_state("ipv6-cleanup-failure");
+    let _ = std::fs::remove_file(&path);
+    UpState {
+        snapshot: Snapshot {
+            routes: vec![],
+            dns_servers: vec![],
+        },
+        applied: vec![AppliedChange::Ipv6Block],
+        dns_iface: String::new(),
+        tun_ifindex: None,
+    }
+    .save(&path)
+    .unwrap();
+    let mut platform = FakePlatform::failing_at(Step::Restore, path.clone());
+    assert!(force_cleanup_for_with(HostKind::Desktop, &mut platform, &path).is_err());
+    assert!(path.exists());
+    std::fs::remove_file(path).unwrap();
+}

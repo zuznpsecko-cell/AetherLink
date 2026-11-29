@@ -339,3 +339,28 @@ fn live_snapshot_reads_this_machine() {
     assert!(table.default_gateway().is_some());
     assert!(table.default_iface_ip().is_some());
 }
+
+#[test]
+fn ipv6_firewall_rule_is_owned_verified_and_removed() {
+    use aetherlink_client::platform::windows::{ipv6_block_args, ipv6_unblock_args};
+    let add = ipv6_block_args().join(" ");
+    let remove = ipv6_unblock_args().join(" ");
+    assert!(add.contains("AetherLink-Block-IPv6"));
+    assert!(add.contains("-RemoteAddress '::/0'"));
+    assert!(add.contains("-Action Block"));
+    assert!(add.contains("-PolicyStore ActiveStore"));
+    assert!(add.contains("AllowLocalFirewallRules"));
+    assert!(remove.contains("AetherLink-Block-IPv6"));
+    assert!(remove.contains("Remove-NetFirewallRule"));
+}
+
+#[test]
+fn route_parser_keeps_localized_on_link_routes() {
+    let table = parse_route_print("192.168.9.0 255.255.255.0 В сети 192.168.9.10 281\n")
+        .expect("localized route");
+    assert!(table
+        .routes
+        .iter()
+        .any(|r| r.dest == "192.168.9.0/24" && r.via == "192.168.9.10"));
+    assert!(parse_route_print("192.168.9.0 255.255.255.0 В сети unknown 281\n").is_err());
+}

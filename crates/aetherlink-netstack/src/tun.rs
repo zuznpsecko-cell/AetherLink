@@ -50,6 +50,8 @@ impl Snapshot {
 /// One applied bring-up change (appended in application order).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppliedChange {
+    /// Persistent Windows firewall rule blocking outbound IPv6.
+    Ipv6Block,
     /// TUN device created.
     TunUp(String),
     /// Server-IP pin route via physical gateway.
@@ -65,6 +67,8 @@ pub enum AppliedChange {
 /// One restore step (executed in plan order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreOp {
+    /// Remove the AetherLink IPv6 firewall rule.
+    RemoveIpv6Block,
     /// Remove default-via-TUN route.
     RemoveDefaultViaTun,
     /// Remove server-IP pin route.
@@ -82,6 +86,7 @@ pub fn rollback_plan(log: &[AppliedChange]) -> Vec<RestoreOp> {
     log.iter()
         .rev()
         .map(|change| match change {
+            AppliedChange::Ipv6Block => RestoreOp::RemoveIpv6Block,
             AppliedChange::TunUp(name) => RestoreOp::TunDown(name.clone()),
             AppliedChange::PinnedRoute(ip) => RestoreOp::RemovePinnedRoute(ip.clone()),
             AppliedChange::DirectRoute(dest) => RestoreOp::RemovePinnedRoute(dest.clone()),

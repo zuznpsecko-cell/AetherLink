@@ -8,6 +8,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PREFIX="${PREFIX:-/opt/aetherlink}"
 STATE_DIR="/var/lib/aetherlink"
 STATE_FILE="$STATE_DIR/state.json"
+SERVER_CONFIG="${1:-}"
+if [ "$#" -gt 1 ]; then
+  echo "Usage: install.sh [prepared-server.yaml]" >&2
+  exit 2
+fi
+# Install a prepared config first; never silently stage the example PSK.
+install -d "$PREFIX"
+"$ROOT/deploy/linux/install-server-config.sh" "$SERVER_CONFIG" "$PREFIX/server.yaml"
 
 install -d "$PREFIX/server" "$PREFIX/client" "$STATE_DIR"
 # Self-contained publish is a whole directory (runtime + dlls next to the
@@ -18,19 +26,6 @@ chmod 0755 "$PREFIX/server/AetherLink.Server" "$PREFIX/client/AetherLink.Client"
 for cfg in client.example.yaml server.example.yaml; do
   [ -f "$PREFIX/$cfg" ] || cp -f "$ROOT/configs/$cfg" "$PREFIX/$cfg"
 done
-# Copy the example server config to the live path (edit psk/listen before start).
-[ -f "$PREFIX/server.yaml" ] || cp -f "$ROOT/configs/server.example.yaml" "$PREFIX/server.yaml"
-# Resolve absolute TLS paths when provided (LE wildcard or self-signed);
-# otherwise the service would look for ./cert.pem relative to /.
-if [ -n "${TLS_CERT:-}" ] || [ -n "${TLS_KEY:-}" ]; then
-  if [ -z "${TLS_CERT:-}" ] || [ -z "${TLS_KEY:-}" ]; then
-    echo "Set both TLS_CERT and TLS_KEY, or neither." >&2
-    exit 2
-  fi
-  sed -i "s|^\(\s*tls_cert:\).*|\1 \"$TLS_CERT\"|; s|^\(\s*tls_key:\).*|\1 \"$TLS_KEY\"|" \
-    "$PREFIX/server.yaml"
-fi
-
 # High-throughput WAN TCP auto-tuning (16 MiB buffers + fq + BBR).
 cat >/etc/sysctl.d/99-aetherlink.conf <<'EOF'
 net.ipv4.ip_forward = 1
@@ -66,7 +61,7 @@ fi
 cat <<EOF
 AetherLink installed to $PREFIX (server/ + client/).
 DNS snapshot: $STATE_DIR/dns.snapshot (restored by force_cleanup from $STATE_FILE).
-Next: edit $PREFIX/server.yaml (psk, listen), then:
+Config: $PREFIX/server.yaml (permissions 0600). Review it, then:
   sudo systemctl enable --now aetherlink-server
 Uninstall: ./deploy/linux/uninstall.sh
 EOF

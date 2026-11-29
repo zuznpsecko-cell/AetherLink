@@ -53,7 +53,8 @@ dotnet --version
 scp aetherlink-ubuntu-*.tar.gz root@vps:/tmp/
 ssh root@vps "mkdir -p /tmp/aetherlink && tar -xzf /tmp/aetherlink-ubuntu-*.tar.gz -C /tmp/aetherlink"
 # 3. Дальше все пути — относительно распаковки: /tmp/aetherlink/deploy/...,
-#    /tmp/aetherlink/scripts/..., конфиги из /tmp/aetherlink/configs/.
+#    /tmp/aetherlink/scripts/..., подготовьте server.yaml на VPS (секреты
+#    намеренно не входят в архив) и передайте его путь install.sh.
 ```
 
 Полная кросс-сборка Linux-бинарей из-под Windows (без WSL/Linux) не
@@ -83,7 +84,9 @@ nano server.yaml
 - `server.listen: "0.0.0.0:443"`, `server.psk` — сгенерировать:
   `openssl rand -base64 32` (тот же PSK потом в клиент!); короче 16 байт сервер
   и клиент не примут (`psk too short`, DEC-025);
-- `local_static_root` — оставить `./fallback` (создастся сам);
+- `local_static_root` — указать абсолютный путь `/opt/aetherlink/server/fallback`;
+- `tls_cert` и `tls_key` — указать абсолютные пути к сертификату и ключу
+  на VPS (например, пути из шага 2);
 - `dns_upstream` — по умолчанию `1.1.1.1`/`8.8.8.8`, можно не трогать;
 - `max_connections` (512), `max_streams` (4096), `egress` (`deny_private: true`)
   и блоклист рекламы — разумные значения по умолчанию, описаны прямо в
@@ -97,10 +100,17 @@ nano server.yaml
 ## 4. Сборка, установка, автозапуск
 
 ```bash
-TLS_CERT=/etc/letsencrypt/live/vpn.example.com-wildcard/fullchain.pem \
-TLS_KEY=/etc/letsencrypt/live/vpn.example.com-wildcard/privkey.pem \
-./scripts/run_server_ubuntu.sh server.yaml   # smoke: Ctrl+C после старта
-sudo ./deploy/linux/install.sh               # → /opt/aetherlink + unit
+# Сборка обычным пользователем; не запускайте cargo/dotnet через sudo.
+cargo build --locked --release -p aetherlink-ffi
+dotnet publish dotnet/AetherLink.Server/AetherLink.Server.csproj -c Release -r linux-x64 -o dist/ubuntu-server
+dotnet publish dotnet/AetherLink.Client/AetherLink.Client.csproj -c Release -r linux-x64 -o dist/ubuntu-client
+cp target/release/libaetherlink_ffi.so dist/ubuntu-server/libaetherlink_core.so
+cp target/release/libaetherlink_ffi.so dist/ubuntu-client/libaetherlink_core.so
+mkdir -p dist/ubuntu-server/fallback
+printf '<html><body>AetherLink</body></html>\n' > dist/ubuntu-server/fallback/index.html
+sudo ./deploy/linux/install.sh "$PWD/server.yaml"  # готовый конфиг → /opt/aetherlink
+# При повторной установке существующий конфиг не перезаписывается.
+# Для изменения сначала обновите /opt/aetherlink/server.yaml вручную с правами 0600.
 sudo ufw allow 443/tcp
 sudo systemctl enable --now aetherlink-server
 ```

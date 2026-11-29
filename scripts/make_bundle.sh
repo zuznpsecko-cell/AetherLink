@@ -5,7 +5,7 @@
 #   scp aetherlink-ubuntu-*.tar.gz root@vps:/tmp/
 # On the VPS (no git needed):
 #   tar -xzf /tmp/aetherlink-ubuntu-*.tar.gz -C /tmp/aetherlink
-#   sudo /tmp/aetherlink/deploy/linux/install.sh
+#   sudo /tmp/aetherlink/deploy/linux/install.sh /path/to/prepared-server.yaml
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,4 +21,4 @@ tar -czf "$OUT" \
   configs/server.example.yaml configs/client.example.yaml \
   deploy/linux scripts/run_server_ubuntu.sh docs/DEPLOY_UBUNTU.md
 echo "Bundle: $OUT"
-echo "Copy to VPS, unpack, run deploy/linux/install.sh (no git required there)."
+echo "Copy to VPS, unpack, then run deploy/linux/install.sh /path/to/prepared-server.yaml."
