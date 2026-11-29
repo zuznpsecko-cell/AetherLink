@@ -339,9 +339,7 @@ mod win_real {
             let table = windows::read_route_table()?;
             let dns = windows::read_dns()?;
             let iface = Self::capture_default_iface()?;
-            aetherlink_netstack::debug_log(&format!(
-                "snapshot: default_iface={iface} dns={dns:?}"
-            ));
+            aetherlink_netstack::debug_log(&format!("snapshot: default_iface={iface} dns={dns:?}"));
             self.default_iface = Some(iface);
             Ok(Snapshot {
                 routes: table.routes,
