@@ -22,8 +22,10 @@ pub struct ClientConfig {
     pub keepalive_s: u64,
     /// TUN MTU.
     pub mtu: u32,
-    /// Kill-switch (complex behavior lands in the platform task).
+    /// Kill-switch (blocks non-tunnel WAN forwarding when sharing LAN/Hotspot).
     pub kill_switch: bool,
+    /// Share VPN tunnel to downstream LAN / Wi-Fi Access Point clients (Linux gateway).
+    pub share_lan: bool,
     /// Restore network on exit.
     pub restore_on_exit: bool,
     /// RFC1918 direct without explicit rules.
@@ -169,6 +171,7 @@ impl ClientConfig {
             keepalive_s,
             mtu,
             kill_switch: get_bool(full, "kill_switch", false),
+            share_lan: get_bool(full, "share_lan", false),
             restore_on_exit: get_bool(full, "restore_on_exit", true),
             include_private_lan_direct: rules.include_private_lan_direct,
             dns_mode,

@@ -4,6 +4,7 @@
 //! and packet processing for the full tunnel data plane.
 
 pub mod debug;
+pub mod linux_tun;
 pub mod manager;
 pub mod smoltcp_wrapper;
 pub mod sockets;

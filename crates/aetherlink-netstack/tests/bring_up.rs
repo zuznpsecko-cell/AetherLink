@@ -122,8 +122,23 @@ fn rollback_plan_maps_direct_routes_to_removals() {
     );
 }
 
+fn is_unprivileged() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` is async-signal-safe and takes no arguments.
+        unsafe { libc::geteuid() != 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 #[test]
 fn open_needs_privilege_and_says_so() {
+    if !is_unprivileged() {
+        return;
+    }
     // Given: unprivileged test process
     // When: opening a TUN device
     let err = aetherlink_netstack::tun::TunInterface::open("aether0").expect_err("must fail here");
@@ -135,6 +150,29 @@ fn open_needs_privilege_and_says_so() {
             || msg.contains("root")
             || msg.contains("wintun"),
         "got: {msg}"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn open_attempts_real_dev_net_tun_not_stub() {
+    use aetherlink_netstack::tun::{TunConfig, TunInterface};
+    if !is_unprivileged() {
+        return;
+    }
+    let err = TunInterface::open_with(&TunConfig {
+        name: "aether0".to_string(),
+        mtu: 1400,
+    })
+    .expect_err("must fail unprivileged");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("pending") && !msg.contains("land in the platform task"),
+        "no stub messages allowed, got: {msg}"
+    );
+    assert!(
+        msg.contains("/dev/net/tun") || msg.contains("TUNSETIFF"),
+        "expected real /dev/net/tun attempt, got: {msg}"
     );
 }
 
@@ -179,10 +217,13 @@ fn open_validates_before_touching_driver() {
 
 #[test]
 fn bring_up_without_privilege_fails_cleanly() {
+    if !is_unprivileged() {
+        return;
+    }
     // Given: fresh manager, no privileges
     let mut m = NetstackManager::bring_down_state();
     // When: bringing up
-    // Then: clean Err (platform bring-up lands later), state stays down
+    // Then: clean Err, state stays down
     assert!(m.bring_up(1400).is_err());
     assert!(!m.is_up());
 }
@@ -234,8 +275,11 @@ fn tun_config_validation_rejects_garbage() {
 #[test]
 fn open_with_valid_config_still_needs_privilege() {
     use aetherlink_netstack::tun::{TunConfig, TunInterface};
+    if !is_unprivileged() {
+        return;
+    }
     // Given: valid config, unprivileged process
-    // When: opening → Then: privilege error (ioctls land in platform task).
+    // When: opening → Then: privilege error.
     let err = TunInterface::open_with(&TunConfig {
         name: "aether0".to_string(),
         mtu: 1400,
@@ -248,5 +292,40 @@ fn open_with_valid_config_still_needs_privilege() {
             || msg.contains("root")
             || msg.contains("wintun"),
         "got: {msg}"
+    );
+}
+
+#[test]
+fn rollback_plan_reverses_lan_gateway_and_persists_in_up_state() {
+    use aetherlink_netstack::tun::{rollback_plan, AppliedChange, RestoreOp, UpState};
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("aether_lan_gw_{}.json", std::process::id()));
+    let state = UpState {
+        snapshot: Snapshot::empty(),
+        applied: vec![
+            AppliedChange::Ipv6Block,
+            AppliedChange::TunUp("aether0".to_string()),
+            AppliedChange::LanGateway {
+                prev_ip_forward: false,
+            },
+            AppliedChange::DefaultViaTun,
+        ],
+        dns_iface: "eth0".to_string(),
+        tun_ifindex: Some(7),
+    };
+    state.save(&path).expect("save");
+    let loaded = UpState::load(&path).expect("load");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(loaded, state);
+    assert_eq!(
+        rollback_plan(&loaded.applied),
+        vec![
+            RestoreOp::RemoveDefaultViaTun,
+            RestoreOp::RemoveLanGateway {
+                prev_ip_forward: false,
+            },
+            RestoreOp::TunDown("aether0".to_string()),
+            RestoreOp::RemoveIpv6Block,
+        ]
     );
 }

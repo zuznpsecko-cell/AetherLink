@@ -123,6 +123,11 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "cleanup")
+        {
+            return Native.aether_client_force_cleanup() == 0 ? 0 : 1;
+        }
+
         if (args.Length < 2)
         {
             return Usage();
@@ -138,6 +143,17 @@ internal static class Program
                     Console.WriteLine("Tunnel up. Press Ctrl+C to bring it down (DNS/routes restored).");
                     using var done = new ManualResetEventSlim(false);
                     Console.CancelKeyPress += (_, e) => { e.Cancel = true; done.Set(); };
+                    var posixSignals = new List<IDisposable>();
+                    if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
+                    {
+                        void HandlePosix(PosixSignalContext ctx)
+                        {
+                            ctx.Cancel = true;
+                            done.Set();
+                        }
+                        posixSignals.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, HandlePosix));
+                        posixSignals.Add(PosixSignalRegistration.Create(PosixSignal.SIGHUP, HandlePosix));
+                    }
                     // Console close / logoff / shutdown: finally below may not
                     // run, so best-effort down here too (hard kill still
                     // relies on the UpState journal replay via down/cleanup).
@@ -152,6 +168,10 @@ internal static class Program
                     }
                     finally
                     {
+                        foreach (var reg in posixSignals)
+                        {
+                            reg.Dispose();
+                        }
                         AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
                         Console.WriteLine("Bringing tunnel down, restoring network/DNS...");
                         try { client.Down(); } catch { }

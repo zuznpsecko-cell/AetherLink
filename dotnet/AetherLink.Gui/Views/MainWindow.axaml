@@ -78,6 +78,10 @@
                                        FontSize="11" TextWrapping="Wrap" />
                             <TextBlock Text="Shared settings" FontWeight="Bold" Margin="0,8,0,0" />
                             <CheckBox Content="Full tunnel" IsChecked="{Binding FullTunnel}" />
+                            <CheckBox Content="Share VPN to LAN / Wi-Fi Hotspot (Linux gateway)"
+                                      IsChecked="{Binding ShareLan}" />
+                            <CheckBox Content="Kill switch (block non-tunnel forwarded WAN)"
+                                      IsChecked="{Binding KillSwitch}" />
                             <TextBlock Text="DNS mode" />
                             <TextBox Text="{Binding DnsMode}" />
                             <TextBlock Text="{Binding ConfigPath, StringFormat='Config: {0}'}" FontSize="11" />
@@ -114,6 +118,61 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
+            </TabItem>
+            <TabItem Header="Hotspot">
+                <ScrollViewer Margin="8">
+                    <StackPanel Spacing="8">
+                        <Border CornerRadius="6" Padding="10"
+                                Background="{DynamicResource SystemControlBackgroundChromeMediumBrush}">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Wi-Fi Access Point (Thin-Client Router Mode)"
+                                           FontWeight="Bold" />
+                                <TextBlock Text="{Binding HotspotStatusText}" FontSize="12"
+                                           TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="{Binding HotspotButtonLabel}"
+                                            Command="{Binding ToggleHotspotCommand}"
+                                            IsEnabled="{Binding CanToggleHotspot}" />
+                                    <Button Content="Refresh"
+                                            Command="{Binding RefreshHotspotCommand}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="Connect wireless devices to this Linux machine's Wi-Fi adapter; traffic and DNS route through AetherLink."
+                                   FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+
+                        <StackPanel Spacing="8" IsEnabled="{Binding HotspotSupported}">
+                            <TextBlock Text="Wi-Fi interface ('auto' picks unused wireless card)" />
+                            <ComboBox ItemsSource="{Binding HotspotIfaces}"
+                                      SelectedItem="{Binding HotspotIface, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch" />
+
+                            <TextBlock Text="SSID (network name)" />
+                            <TextBox Text="{Binding HotspotSsid, Mode=TwoWay}" />
+
+                            <TextBlock Text="WPA2 password (8–63 characters)" />
+                            <TextBox Text="{Binding HotspotPassword, Mode=TwoWay}"
+                                     PasswordChar="*" />
+
+                            <Grid ColumnDefinitions="*,12,*">
+                                <StackPanel Grid.Column="0" Spacing="4">
+                                    <TextBlock Text="Band (bg = 2.4 GHz, a = 5 GHz)" />
+                                    <ComboBox ItemsSource="{Binding HotspotBands}"
+                                              SelectedItem="{Binding HotspotBand, Mode=TwoWay}"
+                                              HorizontalAlignment="Stretch" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Spacing="4">
+                                    <TextBlock Text="AP gateway CIDR" />
+                                    <TextBox Text="{Binding HotspotCidr, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <CheckBox Content="Allow Hotspot internet only via VPN (prevent WAN leak)"
+                                      IsChecked="{Binding HotspotVpnOnly}" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
             <TabItem Header="Logs">
                 <DockPanel>

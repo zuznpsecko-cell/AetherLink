@@ -141,6 +141,10 @@ internal static class ConfigService
             {
                 cfg.FullTunnel.KillSwitch = ks;
             }
+            if (m.TryGetValue("share_lan", out v) && bool.TryParse(Str(v), out var sl))
+            {
+                cfg.FullTunnel.ShareLan = sl;
+            }
             if (m.TryGetValue("restore_on_exit", out v) && bool.TryParse(Str(v), out var ro))
             {
                 cfg.FullTunnel.RestoreOnExit = ro;
@@ -161,6 +165,20 @@ internal static class ConfigService
                 {
                     cfg.Routing.Rules.Add(Models.RouteRule.FromMapping(AsMap(item)));
                 }
+            }
+        }
+
+        if (root.TryGetValue("hotspot", out var h))
+        {
+            var m = AsMap(h);
+            if (m.TryGetValue("iface", out var v) && Str(v).Length > 0) cfg.Hotspot.Iface = Str(v);
+            if (m.TryGetValue("ssid", out v) && Str(v).Length > 0) cfg.Hotspot.Ssid = Str(v);
+            if (m.TryGetValue("password", out v)) cfg.Hotspot.Password = Str(v);
+            if (m.TryGetValue("band", out v) && Str(v).Length > 0) cfg.Hotspot.Band = Str(v);
+            if (m.TryGetValue("cidr", out v) && Str(v).Length > 0) cfg.Hotspot.Cidr = Str(v);
+            if (m.TryGetValue("vpn_only", out v) && bool.TryParse(Str(v), out var vo))
+            {
+                cfg.Hotspot.VpnOnly = vo;
             }
         }
 
@@ -214,6 +232,7 @@ internal static class ConfigService
                 ["mtu"] = cfg.FullTunnel.Mtu,
                 ["dns_mode"] = cfg.FullTunnel.DnsMode,
                 ["kill_switch"] = cfg.FullTunnel.KillSwitch,
+                ["share_lan"] = cfg.FullTunnel.ShareLan,
                 ["restore_on_exit"] = cfg.FullTunnel.RestoreOnExit,
                 ["include_private_lan_direct"] = cfg.FullTunnel.IncludePrivateLanDirect,
             },
@@ -221,6 +240,15 @@ internal static class ConfigService
             {
                 ["default_action"] = cfg.Routing.DefaultAction,
                 ["rules"] = rules,
+            },
+            ["hotspot"] = new Dictionary<string, object>
+            {
+                ["iface"] = cfg.Hotspot.Iface,
+                ["ssid"] = cfg.Hotspot.Ssid,
+                ["password"] = cfg.Hotspot.Password,
+                ["band"] = cfg.Hotspot.Band,
+                ["cidr"] = cfg.Hotspot.Cidr,
+                ["vpn_only"] = cfg.Hotspot.VpnOnly,
             },
         };
         var ser = new SerializerBuilder()

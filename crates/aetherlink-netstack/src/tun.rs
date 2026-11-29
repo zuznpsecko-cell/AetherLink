@@ -50,7 +50,7 @@ impl Snapshot {
 /// One applied bring-up change (appended in application order).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppliedChange {
-    /// Persistent Windows firewall rule blocking outbound IPv6.
+    /// Persistent firewall/netfilter rule blocking outbound/forwarded IPv6.
     Ipv6Block,
     /// TUN device created.
     TunUp(String),
@@ -62,6 +62,11 @@ pub enum AppliedChange {
     DefaultViaTun,
     /// System DNS overridden (previous servers carried for restore).
     DnsOverride(Vec<String>),
+    /// LAN / Wi-Fi Hotspot gateway forwarding enabled into TUN.
+    LanGateway {
+        /// Whether IPv4 forwarding was already enabled before `up`.
+        prev_ip_forward: bool,
+    },
 }
 
 /// One restore step (executed in plan order).
@@ -77,6 +82,11 @@ pub enum RestoreOp {
     TunDown(String),
     /// Restore previous DNS servers.
     RestoreDns(Vec<String>),
+    /// Remove LAN / Wi-Fi Hotspot gateway forwarding rules and restore `ip_forward`.
+    RemoveLanGateway {
+        /// Whether IPv4 forwarding was already enabled before `up`.
+        prev_ip_forward: bool,
+    },
 }
 
 /// Plan rollback: strict reverse of application order so DNS/routes come
@@ -92,6 +102,9 @@ pub fn rollback_plan(log: &[AppliedChange]) -> Vec<RestoreOp> {
             AppliedChange::DirectRoute(dest) => RestoreOp::RemovePinnedRoute(dest.clone()),
             AppliedChange::DefaultViaTun => RestoreOp::RemoveDefaultViaTun,
             AppliedChange::DnsOverride(servers) => RestoreOp::RestoreDns(servers.clone()),
+            AppliedChange::LanGateway { prev_ip_forward } => RestoreOp::RemoveLanGateway {
+                prev_ip_forward: *prev_ip_forward,
+            },
         })
         .collect()
 }
@@ -157,19 +170,22 @@ pub trait TunPackets: Send {
     fn send_packet(&mut self, pkt: &[u8]) -> Result<()>;
 }
 
-/// TUN interface handle (owns the driver session on Windows).
+/// TUN interface handle (owns the driver session on Windows or `/dev/net/tun` fd on Linux).
 pub struct TunInterface {
     /// Interface name.
     pub name: String,
     /// Interface MTU.
     pub mtu: u32,
-    /// Live Wintun session; `None` until the platform task wires packet I/O.
+    /// Live Wintun session.
     #[cfg(windows)]
     session: Option<std::sync::Arc<wintun::Session>>,
     /// Adapter handle, retained so `delete` needs no name lookup
     /// (open-by-name is unreliable across runs; the handle is exact).
     #[cfg(windows)]
     adapter: Option<std::sync::Arc<wintun::Adapter>>,
+    /// Non-blocking `/dev/net/tun` descriptor on Linux.
+    #[cfg(target_os = "linux")]
+    linux: Option<crate::linux_tun::LinuxTun>,
 }
 
 impl std::fmt::Debug for TunInterface {
@@ -218,10 +234,6 @@ impl TunConfig {
 impl TunInterface {
     /// Open a TUN device. Requires root/CAP_NET_ADMIN (Linux) or admin +
     /// `wintun.dll` (Windows); without them returns a privilege error.
-    ///
-    /// Real ioctls (`/dev/net/tun` TUNSETIFF, Wintun adapter + session)
-    /// land in the platform task, which also gets to run them; until then
-    /// this validates first and fails gracefully instead of panicking.
     pub fn open(name: &str) -> Result<Self> {
         Self::open_with(&TunConfig {
             name: name.to_string(),
@@ -234,10 +246,25 @@ impl TunInterface {
         config.validate()?;
         #[cfg(windows)]
         return Self::open_windows(config);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        return Self::open_linux(config);
+        #[cfg(not(any(windows, target_os = "linux")))]
         return Err(NetstackError::TunError(
-            "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task".to_string(),
+            "TunInterface::open needs desktop root/admin privilege (use AndroidTun on Android)"
+                .to_string(),
         ));
+    }
+
+    /// Linux open: attach transient L3 TUN via `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`).
+    #[cfg(target_os = "linux")]
+    fn open_linux(config: &TunConfig) -> Result<Self> {
+        let fd = crate::linux_tun::RealLinuxTunFd::open(&config.name)?;
+        crate::debug_log(&format!("linux /dev/net/tun opened '{}'", config.name));
+        Ok(Self {
+            name: config.name.clone(),
+            mtu: config.mtu,
+            linux: Some(crate::linux_tun::LinuxTun::with_ops(fd)),
+        })
     }
 
     /// Windows open: load wintun.dll (next to the exe, then CWD), open or
@@ -322,9 +349,8 @@ impl TunInterface {
 }
 
 impl TunInterface {
-    /// Win32 interface index of the held adapter (for `route ... if N`
-    /// egress binding: Windows otherwise pins TUN-gatewayed routes to the
-    /// physical NIC and traffic bypasses the tunnel — seen live).
+    /// OS interface index of the held adapter (`route ... if N` on Windows,
+    /// `if_nametoindex` on Linux).
     pub fn adapter_index(&self) -> Result<u32> {
         #[cfg(windows)]
         {
@@ -334,27 +360,37 @@ impl TunInterface {
                 .get_adapter_index()
                 .map_err(|e| NetstackError::TunError(format!("adapter index: {e}")))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            if self.linux.is_none() {
+                return Err(NetstackError::TunError(
+                    "linux tun descriptor not open".to_string(),
+                ));
+            }
+            crate::linux_tun::nametoindex(&self.name)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
-                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
-                    .to_string(),
+                "TunInterface::adapter_index needs desktop root/admin privilege".to_string(),
             ))
         }
     }
 
-    /// End the session and delete the wintun adapter (no accumulation).
+    /// End the session and destroy the transient TUN adapter.
     ///
-    /// Consumes the handle: session drops first (device goes dark), then the
-    /// last adapter ref unwraps for deletion. A foreign adapter (none held)
-    /// is left alone — crash recovery deletes nothing it didn't open.
-    pub fn delete(self) -> Result<()> {
+    /// On Windows, session drops first, then the Wintun adapter is deleted.
+    /// On Linux, closing the `/dev/net/tun` fd immediately destroys the
+    /// transient interface in the kernel.
+    #[allow(unused_mut)]
+    pub fn delete(mut self) -> Result<()> {
         #[cfg(windows)]
         {
             let name = self.name.clone();
-            drop(self.session);
-            match self.adapter {
+            let sess = self.session.take();
+            drop(sess);
+            match self.adapter.take() {
                 Some(a) => match std::sync::Arc::try_unwrap(a) {
                     Ok(adapter) => adapter.delete().map_err(|e| {
                         NetstackError::TunError(format!("wintun delete '{name}': {e}"))
@@ -366,12 +402,19 @@ impl TunInterface {
                 None => Ok(()),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
-            let _ = self;
+            if let Some(mut tun) = self.linux.take() {
+                tun.close_now();
+                crate::debug_log(&format!("linux /dev/net/tun closed '{}'", self.name));
+            }
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = &mut self;
             Err(NetstackError::TunError(
-                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
-                    .to_string(),
+                "TunInterface::delete needs desktop root/admin privilege".to_string(),
             ))
         }
     }
@@ -400,12 +443,25 @@ impl TunPackets for TunInterface {
                     NetstackError::TunError(format!("wintun recv: {e}"))
                 })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let tun = self
+                .linux
+                .as_mut()
+                .ok_or_else(|| NetstackError::TunError("linux tun not open".to_string()))?;
+            let opt = tun.try_recv()?;
+            if let Some(ref b) = opt {
+                if crate::debug::debug_enabled() {
+                    crate::debug_log(&format!("tun: recv {}B", b.len()));
+                }
+            }
+            Ok(opt)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
-                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
-                    .to_string(),
+                "TunInterface::try_recv needs desktop root/admin privilege".to_string(),
             ))
         }
     }
@@ -431,13 +487,24 @@ impl TunPackets for TunInterface {
             }
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let tun = self
+                .linux
+                .as_mut()
+                .ok_or_else(|| NetstackError::TunError("linux tun not open".to_string()))?;
+            tun.send_packet(pkt)?;
+            if crate::debug::debug_enabled() {
+                crate::debug_log(&format!("tun: sent {}B", pkt.len()));
+            }
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = pkt;
             let _ = self;
             Err(NetstackError::TunError(
-                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
-                    .to_string(),
+                "TunInterface::send_packet needs desktop root/admin privilege".to_string(),
             ))
         }
     }

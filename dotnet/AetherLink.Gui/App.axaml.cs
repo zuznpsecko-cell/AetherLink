@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -11,6 +12,7 @@ namespace AetherLink.Gui;
 
 public partial class App : Application
 {
+    private readonly List<IDisposable> _posixSignals = new();
     private TrayIcon? _tray;
     private MainViewModel? _vm;
 
@@ -43,15 +45,36 @@ public partial class App : Application
             // the machine is offline until someone runs a manual restore.
             // ProcessExit gets only ~2s from the runtime: keep the wait short.
             AppDomain.CurrentDomain.ProcessExit += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
-            Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
-
-            _tray = new TrayIcon
+            if (OperatingSystem.IsWindows())
             {
-                Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://AetherLink.Gui/Assets/avalonia-logo.ico"))),
-                ToolTipText = "AetherLink",
-                Menu = BuildTrayMenu(window),
-            };
-            TrayIcon.SetIcons(this, new TrayIcons { _tray });
+                Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
+            }
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
+            {
+                void HandlePosix(PosixSignalContext ctx)
+                {
+                    ctx.Cancel = true;
+                    _vm?.Shutdown(TimeSpan.FromSeconds(3));
+                    desktop.Shutdown();
+                }
+                _posixSignals.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, HandlePosix));
+                _posixSignals.Add(PosixSignalRegistration.Create(PosixSignal.SIGHUP, HandlePosix));
+            }
+
+            try
+            {
+                _tray = new TrayIcon
+                {
+                    Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://AetherLink.Gui/Assets/avalonia-logo.ico"))),
+                    ToolTipText = "AetherLink",
+                    Menu = BuildTrayMenu(window),
+                };
+                TrayIcon.SetIcons(this, new TrayIcons { _tray });
+            }
+            catch (Exception ex)
+            {
+                GuiLog.Warn($"tray unavailable: {ex.Message}");
+            }
         }
 
         base.OnFrameworkInitializationCompleted();

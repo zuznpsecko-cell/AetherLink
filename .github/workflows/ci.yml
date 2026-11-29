@@ -72,10 +72,14 @@ jobs:
       - name: Full Rust workspace tests
         run: cargo test --locked --workspace
 
-      - name: Build release FFI library & Linux .NET server host
+      - name: Build release FFI library & Linux .NET hosts (Server, Client, GUI)
         run: |
+          bash -n scripts/run_client_ubuntu.sh scripts/run_gui_ubuntu.sh scripts/hotspot_linux.sh
           cargo build --locked --release -p aetherlink-ffi
+          dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release
           dotnet publish dotnet/AetherLink.Server/AetherLink.Server.csproj -c Release -r linux-x64
+          dotnet publish dotnet/AetherLink.Client/AetherLink.Client.csproj -c Release -r linux-x64
+          dotnet publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -c Release -r linux-x64
 
   windows-client-and-gui:
     runs-on: windows-latest

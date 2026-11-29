@@ -1172,3 +1172,29 @@ Review follow-ups, each small, each a real gap:
 - `dotnet/AetherLink.Gui.Tests/CoreRecoveryTests.cs`: code values, up policy,
   bounded Busy retry, StaleState cleanup + single retry, failed cleanup.
 
+---
+
+## DEC-026: Linux Desktop & Thin-Client Wi-Fi AP Gateway Backend
+
+**Date:** 2026-11-29
+**Status:** Accepted
+
+### Context
+`TunInterface` and `RealPlatform` previously implemented only Windows (`wintun` + `netsh`/`route`), while `AetherLink.Gui` targeted `net10.0-windows` unconditionally. Linux deployments require both a graphical desktop client and thin-client Wi-Fi Access Point (AP / router) operation where wireless devices connect to a Linux machine's Wi-Fi adapter and traverse the AetherLink tunnel without DNS or IPv6 leaks.
+
+### Decision
+1. **Linux `/dev/net/tun` (`aetherlink-netstack`)**: `LinuxTun<F: TunFdOps>` opens `/dev/net/tun`, attaches transient `aether0` with `IFF_TUN | IFF_NO_PI` (`TUNSETIFF = 0x400454ca`), switches to `O_NONBLOCK`, performs packet-atomic `read`/`write` with `poll(POLLOUT)` backpressure, resolves `if_nametoindex`, and destroys the kernel interface on close/drop.
+2. **Linux `RealPlatform` (`aetherlink-client`)**:
+   - Captures IPv4 routes via `ip -4 route show` (selecting the lowest-metric non-`aether0` default route and normalizing host routes to `/32`).
+   - Captures/restores DNS across both `systemd-resolved` (`resolvectl dns` / `domain aether0 ~.`) and direct `/etc/resolv.conf` (atomic backup + symlink preservation next to `state.json`).
+   - Blocks non-loopback IPv6 in both `OUTPUT` and `FORWARD` via `ip6tables` chain `AETHERLINK_IPV6` (`REJECT` for immediate Happy-Eyeballs IPv4 fallback).
+   - Supports journaled LAN / Wi-Fi Hotspot gateway sharing (`full_tunnel.share_lan`, `AppliedChange::LanGateway`): enables `net.ipv4.ip_forward=1` (restoring prior state on teardown), installs `AETHERLINK_FWD` (`FORWARD` top-of-chain allow + optional `kill_switch` WAN reject), `AETHERLINK_NAT` (`MASQUERADE` onto `aether0`), best-effort `AETHERLINK_MANGLE` (`TCPMSS` clamp alongside `DataPump`'s `TCP_MSS = 1360`), and `AETHERLINK_DNS` (`PREROUTING` UDP+TCP `:53` DNAT to `10.255.0.1:53` for all downstream interfaces).
+   - Server `FrameType::OpenTcp` also translates `10.255.0.1:53` to `ctx.dns_upstream` primary upstream (matching `OpenUdp`) so truncated DNS queries retrying over TCP/53 resolve cleanly through the tunnel.
+3. **Cross-platform `AetherLink.Gui` + `hotspot_linux.sh`**:
+   - `AetherLink.Gui` and `AetherLink.Gui.Tests` target `net10.0` (`win-x64` and `linux-x64`), guarding Win32 `SystemEvents`/`Registry` with `OperatingSystem.IsWindows()`, adding Linux XDG `~/.config/autostart/aetherlink.desktop` and POSIX `SIGTERM`/`SIGHUP` teardown, and exposing a `Hotspot` tab backed by `scripts/hotspot_linux.sh` (`nmcli` Hotspot or standalone `hostapd` + `dnsmasq`, passing WPA2 passphrase via environment variable only).
+
+### Tests
+- `crates/aetherlink-netstack/tests/{tun_io.rs,bring_up.rs}`: L0 packet-atomic Linux TUN framing, `WouldBlock`/`Interrupted`, `LanGateway` rollback/persistence, and live `/dev/net/tun` lifecycle when privileged.
+- `crates/aetherlink-client/tests/{linux_net.rs,up_down.rs}`: Linux `ip route`, `resolv.conf`, `resolvectl`, `iptables`/`ip6tables` builders, and `share_lan` lifecycle + rollback.
+- `crates/aetherlink-server/tests/e2e_tunnel.rs`: `virtual_dns_over_tcp_rewrites_to_upstream`.
+- `dotnet/AetherLink.Gui.Tests/HotspotTests.cs`: Hotspot validation, status JSON parsing, `share_lan` + `hotspot` YAML round-trip, ViewModel Hotspot start/stop/shutdown, and Linux desktop autostart entry.

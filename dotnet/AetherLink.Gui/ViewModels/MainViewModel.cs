@@ -8,6 +8,7 @@ namespace AetherLink.Gui.ViewModels;
 public partial class MainViewModel : ViewModelBase
 {
     private readonly Services.ITunnelController _tunnel;
+    private readonly Services.IHotspotController _hotspot;
     private readonly Services.EndpointSwitcher _switcher;
     private readonly Services.EndpointBook _book = new();
     private readonly Action<Action> _uiPost;
@@ -50,6 +51,51 @@ public partial class MainViewModel : ViewModelBase
     public partial bool FullTunnel { get; set; } = true;
 
     [ObservableProperty]
+    public partial bool ShareLan { get; set; } = false;
+
+    [ObservableProperty]
+    public partial bool KillSwitch { get; set; } = false;
+
+    [ObservableProperty]
+    public partial string HotspotIface { get; set; } = "auto";
+
+    [ObservableProperty]
+    public partial string HotspotSsid { get; set; } = "AetherLink-AP";
+
+    [ObservableProperty]
+    public partial string HotspotPassword { get; set; } = "";
+
+    [ObservableProperty]
+    public partial string HotspotBand { get; set; } = "bg";
+
+    [ObservableProperty]
+    public partial string HotspotCidr { get; set; } = "192.168.50.1/24";
+
+    [ObservableProperty]
+    public partial bool HotspotVpnOnly { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool HotspotRunning { get; set; }
+
+    [ObservableProperty]
+    public partial bool HotspotBusy { get; set; }
+
+    [ObservableProperty]
+    public partial string HotspotStatusText { get; set; } = "Stopped";
+
+    public ObservableCollection<string> HotspotIfaces { get; } = new() { "auto" };
+
+    public IReadOnlyList<string> HotspotBands { get; } = new[] { "bg", "a" };
+
+    public bool HotspotSupported => _hotspot.IsSupported;
+
+    public bool CanToggleHotspot => _hotspot.IsSupported && !HotspotBusy;
+
+    public string HotspotButtonLabel => HotspotBusy
+        ? "Working..."
+        : HotspotRunning ? "Stop Hotspot" : "Start Hotspot";
+
+    [ObservableProperty]
     public partial string ConfigPath { get; set; } = "";
 
     [ObservableProperty]
@@ -75,7 +121,7 @@ public partial class MainViewModel : ViewModelBase
     internal Task SwitchCompletion { get; private set; } = Task.CompletedTask;
 
     public MainViewModel()
-        : this(new Services.TunnelService(), null, null, null)
+        : this(new Services.TunnelService(), null, null, null, null)
     {
     }
 
@@ -83,9 +129,11 @@ public partial class MainViewModel : ViewModelBase
         Services.ITunnelController tunnel,
         string? configPath = null,
         Action<Action>? uiPost = null,
-        Func<Task<string>>? egress = null)
+        Func<Task<string>>? egress = null,
+        Services.IHotspotController? hotspot = null)
     {
         _tunnel = tunnel;
+        _hotspot = hotspot ?? new Services.LinuxHotspotService();
         _switcher = new Services.EndpointSwitcher(tunnel);
         _uiPost = uiPost ?? (a => Dispatcher.UIThread.Post(a));
         _egress = egress ?? (() => Services.EgressService.GetEgressIpAsync());
@@ -534,6 +582,22 @@ public partial class MainViewModel : ViewModelBase
 
             DnsMode = cfg.FullTunnel.DnsMode;
             FullTunnel = cfg.FullTunnel.Enabled;
+            ShareLan = cfg.FullTunnel.ShareLan;
+            KillSwitch = cfg.FullTunnel.KillSwitch;
+            HotspotIface = cfg.Hotspot.Iface;
+            HotspotSsid = cfg.Hotspot.Ssid;
+            HotspotPassword = cfg.Hotspot.Password;
+            HotspotBand = cfg.Hotspot.Band;
+            HotspotCidr = cfg.Hotspot.Cidr;
+            HotspotVpnOnly = cfg.Hotspot.VpnOnly;
+            RefreshHotspotInterfaces();
+            HotspotStatusText = Services.HotspotRules.FormatStatus(
+                Services.HotspotStatus.Stopped, _hotspot.IsSupported);
+            if (_hotspot.IsSupported)
+            {
+                _ = RefreshHotspot();
+            }
+
             RaiseBookChanged();
             Rules.Clear();
             foreach (var r in cfg.Routing.Rules)
@@ -561,14 +625,145 @@ public partial class MainViewModel : ViewModelBase
             _config.Client.Endpoints = _book.Items.ToList();
             _config.Client.ActiveEndpoint = SelectedEndpoint?.Name ?? "";
             _config.FullTunnel.Enabled = FullTunnel;
+            _config.FullTunnel.ShareLan = ShareLan;
+            _config.FullTunnel.KillSwitch = KillSwitch;
             _config.FullTunnel.DnsMode = DnsMode;
             _config.Routing.Rules = Rules.ToList();
+            _config.Hotspot = BuildHotspotSection();
             Services.ConfigService.Save(ConfigPath, _config);
         }
         catch (Exception ex)
         {
             LastError = $"config save: {ex.Message}";
         }
+    }
+
+    private Models.HotspotSection BuildHotspotSection() => new()
+    {
+        Iface = string.IsNullOrWhiteSpace(HotspotIface) ? "auto" : HotspotIface.Trim(),
+        Ssid = HotspotSsid?.Trim() ?? "",
+        Password = HotspotPassword ?? "",
+        Band = string.IsNullOrWhiteSpace(HotspotBand) ? "bg" : HotspotBand.Trim(),
+        Cidr = string.IsNullOrWhiteSpace(HotspotCidr) ? "192.168.50.1/24" : HotspotCidr.Trim(),
+        VpnOnly = HotspotVpnOnly,
+    };
+
+    private void RefreshHotspotInterfaces()
+    {
+        var current = string.IsNullOrWhiteSpace(HotspotIface) ? "auto" : HotspotIface.Trim();
+        HotspotIfaces.Clear();
+        foreach (var iface in _hotspot.ListInterfaces())
+        {
+            if (!HotspotIfaces.Contains(iface))
+            {
+                HotspotIfaces.Add(iface);
+            }
+        }
+
+        if (!HotspotIfaces.Contains(current))
+        {
+            HotspotIfaces.Add(current);
+        }
+
+        HotspotIface = current;
+    }
+
+    partial void OnHotspotRunningChanged(bool value)
+        => OnPropertyChanged(nameof(HotspotButtonLabel));
+
+    partial void OnHotspotBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanToggleHotspot));
+        OnPropertyChanged(nameof(HotspotButtonLabel));
+    }
+
+    [RelayCommand]
+    private async Task RefreshHotspot()
+    {
+        RefreshHotspotInterfaces();
+        if (!_hotspot.IsSupported)
+        {
+            HotspotRunning = false;
+            HotspotStatusText = Services.HotspotRules.FormatStatus(
+                Services.HotspotStatus.Stopped, false);
+            return;
+        }
+
+        try
+        {
+            var st = await _hotspot.GetStatusAsync();
+            HotspotRunning = st.Running;
+            HotspotStatusText = Services.HotspotRules.FormatStatus(st, true);
+        }
+        catch (Exception ex)
+        {
+            Services.GuiLog.Warn($"hotspot status check failed: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleHotspot()
+    {
+        if (!_hotspot.IsSupported)
+        {
+            LastError = "Wi-Fi Hotspot mode requires a Linux host.";
+            return;
+        }
+
+        if (HotspotBusy)
+        {
+            return;
+        }
+
+        LastError = "";
+        if (HotspotRunning)
+        {
+            HotspotBusy = true;
+            try
+            {
+                var (ok, msg) = await _hotspot.StopAsync();
+                if (!ok)
+                {
+                    LastError = $"hotspot stop: {msg}";
+                }
+            }
+            finally
+            {
+                HotspotBusy = false;
+            }
+
+            await RefreshHotspot();
+            return;
+        }
+
+        var section = BuildHotspotSection();
+        var validationError = Services.HotspotRules.Validate(section);
+        if (validationError is not null)
+        {
+            LastError = $"hotspot config: {validationError}";
+            return;
+        }
+
+        // Automatically enable gateway forwarding into `aether0` so wireless
+        // clients connected to this AP route through the VPN without extra clicks.
+        ShareLan = true;
+        SaveConfig();
+
+        HotspotBusy = true;
+        try
+        {
+            var (ok, msg) = await _hotspot.StartAsync(section);
+            if (!ok)
+            {
+                LastError = $"hotspot start: {msg}";
+            }
+        }
+        finally
+        {
+            HotspotBusy = false;
+        }
+
+        await RefreshHotspot();
     }
 
     /// <summary>Window close: bring the tunnel down, bounded wait.</summary>
@@ -587,6 +782,18 @@ public partial class MainViewModel : ViewModelBase
     {
         // Persist the latest profile edits even when the user never connected.
         SaveConfig();
+        if (HotspotRunning && _config.FullTunnel.RestoreOnExit)
+        {
+            try
+            {
+                _hotspot.StopAsync().Wait(timeout);
+            }
+            catch (Exception ex)
+            {
+                Services.GuiLog.Error($"shutdown hotspot stop failed: {ex.Message}");
+            }
+        }
+
         try
         {
             Task.Run(() => _tunnel.Down()).Wait(timeout);

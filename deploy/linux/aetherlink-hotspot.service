@@ -1,0 +1,15 @@
+[Unit]
+Description=AetherLink Wi-Fi Access Point (Thin-Client Router)
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+EnvironmentFile=/etc/aetherlink/hotspot.env
+ExecStart=/opt/aetherlink/client/hotspot_linux.sh up --iface ${HOTSPOT_IFACE} --ssid ${HOTSPOT_SSID} --band ${HOTSPOT_BAND} --cidr ${HOTSPOT_CIDR} ${HOTSPOT_MODE}
+ExecStop=/opt/aetherlink/client/hotspot_linux.sh down
+
+[Install]
+WantedBy=multi-user.target

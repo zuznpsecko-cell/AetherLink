@@ -371,3 +371,43 @@ fn ipv6_recovery_state_survives_restore_failure() {
     assert!(path.exists());
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn share_lan_gateway_applies_persists_and_rolls_back_on_failure() {
+    use aetherlink_netstack::tun::{AppliedChange, UpState};
+    let path = temp_state("share-lan-gw");
+    let _ = std::fs::remove_file(&path);
+
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443",
+        "psk": "test-psk-32-bytes-long-exactly!!",
+        "full_tunnel": {
+            "share_lan": true,
+            "kill_switch": true
+        }
+    }))
+    .expect("parse share_lan config");
+    assert!(cfg.share_lan);
+    assert!(cfg.kill_switch);
+
+    // 1. Mid-up failure at LanGateway rolls back cleanly and removes state.
+    let mut failing = FakePlatform::failing_at(Step::LanGateway, path.clone());
+    assert!(lifecycle::up(&mut failing, &cfg).is_err());
+    assert!(!failing.lan_gateway_active());
+    assert!(!failing.tun_exists());
+    assert!(!path.exists());
+
+    // 2. Full bring-up with an active Wi-Fi AP subnet (10.42.0.0/24) journals LanGateway.
+    let mut working = FakePlatform::working(path.clone()).with_route("10.42.0.0/24", "10.42.0.1");
+    lifecycle::up(&mut working, &cfg).expect("up with share_lan + AP subnet");
+    assert!(working.lan_gateway_active());
+    let state = UpState::load(&path).expect("saved state");
+    assert!(state.applied.contains(&AppliedChange::LanGateway {
+        prev_ip_forward: false,
+    }));
+
+    // 3. Down cleans up gateway + TUN and deletes state.json.
+    lifecycle::down(&mut working).expect("down");
+    assert!(!working.lan_gateway_active());
+    assert!(!path.exists());
+}

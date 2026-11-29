@@ -14,9 +14,8 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
   живой замер после него не делался.
 - **Протокол v2** (DEC-014, DEC-016): ломающее изменение, клиент и сервер обновляются
   вместе; v1-пир получает отказ на байте preface.
-- **Платформы:** сервер — Linux/Windows; десктоп-клиент — **только Windows** (Linux TUN
-  не реализован); Android — Rust-часть и Kotlin-хост готовы, на устройстве не проверено (`docs/ANDROID.md`).
-- Решения: DEC-001…DEC-025 в `docs/DECISIONS.md`.
+- **Платформы:** сервер — Linux/Windows; десктоп-клиент — **Windows и Linux** (`/dev/net/tun` + `iproute2` + `resolvectl`/`resolv.conf` + `ip6tables`/`iptables`, CLI + кроссплатформенный Avalonia GUI + режим точки доступа Wi-Fi для тонких клиентов, `docs/LINUX_CLIENT.md`); Android — Rust-часть и Kotlin-хост готовы, на устройстве не проверено (`docs/ANDROID.md`).
+- Решения: DEC-001…DEC-026 в `docs/DECISIONS.md`.
 
 ## Overview
 
@@ -30,7 +29,7 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 | **Phase 5: TLS Transport** | ✅ Done | rustls TLS1.3-only, sync I/O; ALPN: client `h2,http/1.1`, server `http/1.1` only (DEC-007 amendment); server keys PKCS#8/PKCS#1/SEC1 (DEC-024) |
 | **Phase A: Session handshake** | ✅ Done | PREFACE+AUTH → keys → mux DATA both ways (4) |
 | **Phase 6: Server Core** | ✅ Done | Fallback/AUTH/relay/dial/resolve + accept-loop + bind/serve; resilience (DEC-015), egress policy (DEC-021), accept loop survives `accept()` errors (DEC-024) |
-| **Phase 7: Netstack** | 🔄 Partial | Snapshot/rollback + IP pump + socket pump + wintun + TunPackets/DataPump + pump threads; Windows: transport attached, live traffic through the tunnel proven. **Linux TUN (`/dev/net/tun`) not implemented** — `TunInterface::open` returns an error off Windows |
+| **Phase 7: Netstack** | ✅ Done | Snapshot/rollback + IP pump + socket pump + wintun (Windows) + `/dev/net/tun` (Linux `LinuxTun`) + TunPackets/DataPump + pump threads + Linux LAN/Hotspot gateway (`DEC-026`) |
 | **Phase T: TLS fidelity** | ⏳ Next | DEC-012 accepted; golden profile + fallback-shape tests pending (see PLAN_FINAL_TDD.md) |
 | **Phase 8: Full Tunnel + Routing** | ✅ Done | Ruleset/DNS-policy/cleanup + full `up` over fake platform (8+11) |
 | **Phase 9: FFI API** | ✅ Done | C ABI + JNI (13 functions); panic-safe exports, `Busy` slots + deferred `free`, `aether_server_is_running` (DEC-019, DEC-024) |

@@ -49,6 +49,9 @@ public sealed class FullTunnelSection
     [YamlMember(Alias = "kill_switch")]
     public bool KillSwitch { get; set; } = false;
 
+    [YamlMember(Alias = "share_lan")]
+    public bool ShareLan { get; set; } = false;
+
     [YamlMember(Alias = "restore_on_exit")]
     public bool RestoreOnExit { get; set; } = true;
 
@@ -118,6 +121,27 @@ public sealed class RoutingSection
     public List<RouteRule> Rules { get; set; } = new();
 }
 
+public sealed class HotspotSection
+{
+    [YamlMember(Alias = "iface")]
+    public string Iface { get; set; } = "auto";
+
+    [YamlMember(Alias = "ssid")]
+    public string Ssid { get; set; } = "AetherLink-AP";
+
+    [YamlMember(Alias = "password")]
+    public string Password { get; set; } = "";
+
+    [YamlMember(Alias = "band")]
+    public string Band { get; set; } = "bg";
+
+    [YamlMember(Alias = "cidr")]
+    public string Cidr { get; set; } = "192.168.50.1/24";
+
+    [YamlMember(Alias = "vpn_only")]
+    public bool VpnOnly { get; set; } = true;
+}
+
 public sealed class GuiClientConfig
 {
     [YamlMember(Alias = "client")]
@@ -128,4 +152,7 @@ public sealed class GuiClientConfig
 
     [YamlMember(Alias = "routing")]
     public RoutingSection Routing { get; set; } = new();
+
+    [YamlMember(Alias = "hotspot")]
+    public HotspotSection Hotspot { get; set; } = new();
 }

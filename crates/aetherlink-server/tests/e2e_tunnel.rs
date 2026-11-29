@@ -2211,3 +2211,70 @@ fn infinite_fast_download_aborted_by_rst_immediately_allows_upload() {
     let _ = dl_srv.join();
     server.join().expect("server thread");
 }
+
+#[test]
+fn virtual_dns_over_tcp_rewrites_to_upstream() {
+    let tcp_dns = TcpListener::bind("127.0.0.1:0").expect("bind fake tcp dns");
+    let dns_port = tcp_dns.local_addr().expect("addr").port();
+    let dns_srv = std::thread::spawn(move || {
+        let (mut s, _) = tcp_dns.accept().expect("accept tcp dns");
+        s.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut req = [0u8; 64];
+        let n = s.read(&mut req).expect("read dns query");
+        assert!(n >= 4);
+        s.write_all(b"\x00\x04pong").expect("write dns reply");
+    });
+
+    let mut server_ctx = ctx();
+    server_ctx.dns_upstream = vec![format!("127.0.0.1:{dns_port}")];
+    let srv_listener = TcpListener::bind("127.0.0.1:0").expect("bind srv");
+    let srv_port = srv_listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let mut routes = HashMap::new();
+        let (sock, _) = srv_listener.accept().expect("accept");
+        let path = serve_connection(sock, &server_ctx, &mut routes);
+        assert_eq!(path, Path::Tunnel);
+    });
+
+    let mut stream = client_tls(srv_port);
+    stream
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let nonce = [0xA5u8; 32];
+    let mut sess =
+        aetherlink_core::session::handshake_client(&mut stream, PSK, &nonce).expect("client hs");
+
+    // Client opens TCP to virtual DNS 10.255.0.1:53; server rewrites to dns_upstream.
+    let sid = sess.mux.open_tcp("10.255.0.1", 53).expect("open tcp dns");
+    let open = sess
+        .mux
+        .seal_open_tcp(sess.keys.tx_key(), sid, 128)
+        .expect("seal open");
+    wire_help::write_frame(&mut stream, &open.header, &open.ciphertext);
+    let query = sess
+        .mux
+        .seal_data(sess.keys.tx_key(), sid, b"\x00\x04ping", 128)
+        .expect("seal query");
+    wire_help::write_frame(&mut stream, &query.header, &query.ciphertext);
+
+    let mut got = Vec::new();
+    while got.len() < 6 {
+        let (h, c) = wire_help::read_frame(&mut stream);
+        if h.frame_type == FrameType::Data && h.stream_id == sid {
+            let pt = sess
+                .mux
+                .open_data(sess.keys.rx_key(), &h, &c)
+                .expect("open reply");
+            if pt.is_empty() {
+                break;
+            }
+            got.extend_from_slice(&pt);
+        }
+    }
+    assert_eq!(got, b"\x00\x04pong");
+    drop(stream);
+    dns_srv.join().expect("dns_srv");
+    server.join().expect("server");
+}

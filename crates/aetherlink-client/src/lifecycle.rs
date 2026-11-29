@@ -253,6 +253,32 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         return Err(e);
     }
     aetherlink_netstack::debug_log("up: tun ok");
+    // 4. Optional LAN / Wi-Fi Hotspot gateway forwarding into `aether0`.
+    if config.share_lan {
+        applied.push(AppliedChange::LanGateway {
+            prev_ip_forward: false,
+        });
+        if let Err(e) = persist(&applied, tun_ifindex) {
+            failed(platform, &applied);
+            return Err(e);
+        }
+        match platform.enable_lan_gateway("aether0", config.kill_switch) {
+            Ok(prev) => {
+                if let Some(AppliedChange::LanGateway { prev_ip_forward }) = applied.last_mut() {
+                    *prev_ip_forward = prev;
+                    if let Err(e) = persist(&applied, tun_ifindex) {
+                        failed(platform, &applied);
+                        return Err(e);
+                    }
+                }
+            }
+            Err(e) => {
+                failed(platform, &applied);
+                return Err(e);
+            }
+        }
+        aetherlink_netstack::debug_log("up: lan-gateway ok");
+    }
     // 5. Pin the server IP via the previous default gateway.
     if let Some(gateway) = previous_gateway(&snap) {
         if let Err(e) = platform.pin_route(server_ip, gateway) {
@@ -327,7 +353,12 @@ pub fn down(platform: &mut dyn Platform) -> Result<()> {
                 Ok(()) => aetherlink_netstack::debug_log("down: replay ok"),
                 Err(e) => {
                     aetherlink_netstack::debug_log(&format!("down: replay issues: {e}"));
-                    if state.applied.contains(&AppliedChange::Ipv6Block) {
+                    if state.applied.iter().any(|c| {
+                        matches!(
+                            c,
+                            AppliedChange::Ipv6Block | AppliedChange::LanGateway { .. }
+                        )
+                    }) {
                         return Err(e);
                     }
                 }

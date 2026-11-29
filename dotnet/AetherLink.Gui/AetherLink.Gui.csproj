@@ -1,11 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="'$(RuntimeIdentifier)' == 'win-x64' or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))">app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,5 +34,10 @@
   <ItemGroup>
     <!-- FFI result-code policy shared by the .NET hosts (tested in AetherLink.Gui.Tests). -->
     <Compile Include="..\Shared\CoreRecovery.cs" Link="Shared\CoreRecovery.cs" />
+    <None Include="..\..\scripts\hotspot_linux.sh"
+          Link="hotspot_linux.sh"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Condition="Exists('..\..\scripts\hotspot_linux.sh')" />
   </ItemGroup>
 </Project>

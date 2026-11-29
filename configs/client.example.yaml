@@ -22,6 +22,9 @@ full_tunnel:
   enabled: true
   mtu: 1400
   kill_switch: false
+  # Linux gateway mode: forward & NAT LAN / Wi-Fi Hotspot clients into aether0
+  # and redirect their UDP/TCP :53 DNS queries to 10.255.0.1:53.
+  share_lan: false
   restore_on_exit: true
   include_private_lan_direct: true
   # FIXED: only tunnel in v1.5; system DNS is forbidden while up.
@@ -30,6 +33,15 @@ full_tunnel:
 routing:
   default_action: tunnel
   rules: []
+
+# Linux Wi-Fi Access Point (thin-client router mode, managed by GUI or hotspot_linux.sh):
+hotspot:
+  iface: "auto"
+  ssid: "AetherLink-AP"
+  password: ""
+  band: "bg"
+  cidr: "192.168.50.1/24"
+  vpn_only: true
 
 # Android only:
 # split_tunnel: { mode: all, apps: [] }

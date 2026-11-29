@@ -1,0 +1,20 @@
+[Unit]
+Description=AetherLink Full-Tunnel VPN Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/aetherlink/client
+StateDirectory=aetherlink
+Environment=LD_LIBRARY_PATH=/opt/aetherlink/client
+ExecStartPre=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml cleanup
+ExecStart=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml up
+ExecStopPost=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml cleanup
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -1578,15 +1578,32 @@ fn tunnel_loop(
                 // REPLAY_WINDOW frames as stale. Only a *new generation* is a
                 // new stream; a retransmit was returned above.
                 let _ = sess.mux.close(header.stream_id);
-                debug_log(&format!(
-                    "tunnel: open_tcp id={} -> {}:{}",
-                    target.id, target.addr, target.port
-                ));
+                let (addr, port) =
+                    if target.addr == VIRTUAL_DNS_IP && target.port == VIRTUAL_DNS_PORT {
+                        let primary = ctx.dns_upstream.first().cloned().unwrap_or_default();
+                        debug_log(&format!(
+                            "tunnel: open_tcp id={} virtual dns -> upstream {}",
+                            target.id, primary
+                        ));
+                        match primary.rsplit_once(':') {
+                            Some((host, port)) => match port.parse::<u16>() {
+                                Ok(port) => (host.to_string(), port),
+                                Err(_) => return format!("bad dns upstream port: {primary}"),
+                            },
+                            None => return format!("bad dns upstream: {primary}"),
+                        }
+                    } else {
+                        debug_log(&format!(
+                            "tunnel: open_tcp id={} -> {}:{}",
+                            target.id, target.addr, target.port
+                        ));
+                        (target.addr, target.port)
+                    };
                 // No dial here: the worker dials (DEC-022). Resolving a
                 // client-supplied name on this loop would stall every flow.
                 if sess
                     .mux
-                    .register_inbound(header.stream_id, &target.addr, target.port, false)
+                    .register_inbound(header.stream_id, &addr, port, false)
                     .is_err()
                 {
                     debug_log(&format!(
@@ -1595,7 +1612,7 @@ fn tunnel_loop(
                     ));
                     continue;
                 }
-                routes.insert(header.stream_id, (target.addr, target.port));
+                routes.insert(header.stream_id, (addr, port));
             }
             FrameType::OpenUdp => {
                 let flow = match MuxManager::parse_open_udp(sess.keys.rx_key(), &header, &ct) {

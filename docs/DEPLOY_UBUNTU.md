@@ -209,3 +209,9 @@ sudo bash /var/cache/aetherlink/src/deploy/linux/update-server-cached.sh
   крейтов копятся после обновлений `Cargo.lock`/Rust; при превышении кэш
   очищается, и следующая сборка полная.
 - Кэш удаляет `deploy/linux/uninstall.sh`.
+
+---
+
+## Клиент на Ubuntu / Debian (CLI, Avalonia GUI и точка доступа Wi-Fi)
+
+Для запуска клиента AetherLink на рабочей станции или тонком клиенте под управлением Linux (включая графический интерфейс Avalonia и раздачу VPN через Wi-Fi точку доступа) см. [`docs/LINUX_CLIENT.md`](LINUX_CLIENT.md).

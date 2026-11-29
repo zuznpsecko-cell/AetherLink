@@ -122,10 +122,13 @@ fn force_cleanup_with(platform: &mut dyn Platform, path: &Path) -> Result<()> {
             Ok(()) => aetherlink_netstack::debug_log("force_cleanup: replay ok"),
             Err(e) => {
                 aetherlink_netstack::debug_log(&format!("force_cleanup: replay issues: {e}"));
-                if state
-                    .applied
-                    .contains(&aetherlink_netstack::tun::AppliedChange::Ipv6Block)
-                {
+                if state.applied.iter().any(|c| {
+                    matches!(
+                        c,
+                        aetherlink_netstack::tun::AppliedChange::Ipv6Block
+                            | aetherlink_netstack::tun::AppliedChange::LanGateway { .. }
+                    )
+                }) {
                     return Err(e);
                 }
             }

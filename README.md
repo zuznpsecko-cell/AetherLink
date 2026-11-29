@@ -7,29 +7,38 @@ VPN with userspace netstack. Single Rust core + thin FFI hosts (.NET/Android).
 | Component | Windows | Linux | Android |
 |-----------|---------|-------|---------|
 | Server (`AetherLink.Server`) | ✅ runs | ✅ runs (systemd, `docs/DEPLOY_UBUNTU.md`) | — |
-| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | ❌ not yet: `/dev/net/tun` open is not implemented | — |
+| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | ✅ runs (`/dev/net/tun`, CLI + Avalonia GUI + Wi-Fi Hotspot AP mode, `docs/LINUX_CLIENT.md`) | — |
 | Android client | — | — | 🔄 core + Kotlin host wired end to end, CI-built APK; not yet run on a device |
 
 ## Run (server + client)
 
 Windows (client elevated): `.\scripts\run_server_windows.ps1`, `.\scripts\run_client_windows.ps1`
 
-Ubuntu: `./scripts/run_server_ubuntu.sh` runs the server. The client script
-`sudo ./scripts/run_client_ubuntu.sh` exists, but the client stops at `tun open`
-on Linux (TUN is Windows-only for now), so use a Windows client.
+Ubuntu / Debian:
+- Server: `./scripts/run_server_ubuntu.sh`
+- Client (CLI): `sudo ./scripts/run_client_ubuntu.sh`
+- Client (Avalonia GUI): `./scripts/run_gui_ubuntu.sh`
+- Linux Wi-Fi Access Point (thin-client router mode): `./scripts/hotspot_linux.sh` or the **Hotspot** tab in `AetherLink.Gui` (see `docs/LINUX_CLIENT.md`)
 
 The server reads its TLS key as PKCS#8 (`BEGIN PRIVATE KEY`), PKCS#1
 (`BEGIN RSA PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`). If the listener
 dies, the host exits with code 1 so systemd restarts it (DEC-024).
 
-## GUI client (Windows, Avalonia)
+## GUI client (Windows & Linux, Avalonia)
 
 Tray icon + main window (status/egress IP, endpoint profiles, routing rules,
-logs). Thin host like the console client: same `aetherlink_core.dll`
-via FFI, no protocol code in C#. Requires admin at startup (TUN).
+Linux Wi-Fi Hotspot tab, logs). Thin host like the console client: same
+`aetherlink_core` library via FFI, no protocol code in C#. Requires admin/root
+at startup (TUN).
 
 ```powershell
+# Windows:
 .\scripts\run_gui_windows.ps1   # build + stage to dist/win-gui, then run AetherLink.Gui.exe
+```
+
+```bash
+# Linux (Ubuntu / Debian):
+./scripts/run_gui_ubuntu.sh     # build + stage to dist/ubuntu-gui, then run AetherLink.Gui
 ```
 
 The Server tab keeps named endpoint profiles (name, address, SNI, PSK) with
