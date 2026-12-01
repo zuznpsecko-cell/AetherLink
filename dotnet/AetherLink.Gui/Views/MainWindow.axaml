@@ -16,7 +16,7 @@
     <DockPanel Margin="12">
         <Border DockPanel.Dock="Top" CornerRadius="8" Padding="12" Margin="0,0,0,12"
                 Background="{DynamicResource SystemControlBackgroundChromeMediumBrush}">
-            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto">
+            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding StatusText}"
                            FontSize="20" FontWeight="Bold" />
                 <Button Grid.Row="0" Grid.Column="1" Content="{Binding ConnectLabel}"
@@ -24,7 +24,12 @@
                         Padding="24,8" />
                 <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
                            Text="{Binding EgressIp, StringFormat='Egress: {0}'}" Margin="0,6,0,0" />
-                <TextBlock Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                            IsVisible="{Binding IsWorking}" Spacing="4" Margin="0,8,0,4">
+                    <ProgressBar IsIndeterminate="True" Height="4" />
+                    <TextBlock Text="{Binding ProgressText}" FontSize="12" />
+                </StackPanel>
+                <TextBlock Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2"
                            Text="{Binding LastError}" Foreground="Red"
                            TextWrapping="Wrap" />
             </Grid>

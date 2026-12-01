@@ -11,7 +11,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly Services.EndpointSwitcher _switcher;
     private readonly Services.EndpointBook _book = new();
     private readonly Action<Action> _uiPost;
-    private readonly Func<Task<string>> _egress;
+    private readonly Func<CancellationToken, Task<string>> _egress;
+    private CancellationTokenSource? _egressCts;
 
     // Set while LoadConfig fills the book: selection changes must not save
     // or trigger a reconnect during startup.
@@ -20,6 +21,18 @@ public partial class MainViewModel : ViewModelBase
     // UI-thread only. Set while an Up/Down/restore is in flight so repeated
     // clicks cannot queue a second tunnel behind the first.
     private bool _busy;
+    private bool Busy
+    {
+        get => _busy;
+        set
+        {
+            _busy = value;
+            RaiseBusyChanged();
+            OnPropertyChanged(nameof(ConnectLabel));
+            OnPropertyChanged(nameof(IsWorking));
+            OnPropertyChanged(nameof(ProgressText));
+        }
+    }
 
     // UI-thread only. Set when the user presses Disconnect while a Connect
     // is still in flight: the teardown runs as soon as up() returns (it is
@@ -62,11 +75,23 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     public partial Models.EndpointProfile? SelectedEndpoint { get; set; }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsWorking))]
+    [NotifyPropertyChangedFor(nameof(ProgressText))]
+    public partial bool IsCheckingEgress { get; set; }
+
+    public bool IsWorking => _busy || _teardownInFlight != 0 || IsCheckingEgress;
+    public string ProgressText => (_busy && _disconnectRequested) || _teardownInFlight != 0
+        ? "Disconnecting…"
+        : _busy ? StatusText : IsCheckingEgress ? "Checking egress IP…" : "";
+
+    partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(ProgressText));
+
     public bool IsUp => _tunnel.IsUp;
     public string ConnectLabel => _busy && !_tunnel.IsUp ? "Cancel" : IsUp ? "Disconnect" : "Connect";
     public bool HasSelection => SelectedEndpoint is not null;
-    public bool CanDeleteEndpoint => _book.CanRemove && !_busy;
-    public bool CanEditEndpoints => !_busy;
+    public bool CanDeleteEndpoint => _book.CanRemove && CanEditEndpoints;
+    public bool CanEditEndpoints => !_busy && _teardownInFlight == 0;
 
     /// <summary>
     /// Completes when the automatic Down/Up of a profile switch finishes.
@@ -88,7 +113,9 @@ public partial class MainViewModel : ViewModelBase
         _tunnel = tunnel;
         _switcher = new Services.EndpointSwitcher(tunnel);
         _uiPost = uiPost ?? (a => Dispatcher.UIThread.Post(a));
-        _egress = egress ?? (() => Services.EgressService.GetEgressIpAsync());
+        _egress = egress is null
+            ? token => Services.EgressService.GetEgressIpAsync(token)
+            : _ => egress();
 
         // Changed fires on worker and poll threads; bindings must only be
         // touched on the UI thread.
@@ -162,12 +189,11 @@ public partial class MainViewModel : ViewModelBase
         return null;
     }
 
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task ConnectDisconnect()
     {
-        if (_tunnel.IsUp)
+        if (_teardownInFlight != 0)
         {
-            await TeardownAsync();
             return;
         }
 
@@ -179,6 +205,12 @@ public partial class MainViewModel : ViewModelBase
             // core's connect/handshake timeouts bound that wait.
             _disconnectRequested = true;
             StatusText = "Disconnecting...";
+            await TeardownAsync();
+            return;
+        }
+
+        if (_tunnel.IsUp)
+        {
             await TeardownAsync();
             return;
         }
@@ -210,11 +242,11 @@ public partial class MainViewModel : ViewModelBase
         SaveConfig();
         var raw = Services.ConfigService.RawText(ConfigPath);
         var label = endpoint.Name;
+        CancelEgress();
+        EgressIp = "-";
         _disconnectRequested = false;
-        _busy = true;
+        Busy = true;
         StatusText = "Connecting...";
-        OnPropertyChanged(nameof(ConnectLabel));
-        OnPropertyChanged(nameof(CanEditEndpoints));
         bool ok;
         try
         {
@@ -235,6 +267,7 @@ public partial class MainViewModel : ViewModelBase
             // Connect could never succeed until a manual "Restore network".
             Services.GuiLog.Warn("stale tunnel state: restoring network, retrying connect");
             LastError = "Previous session left the network in tunnel state — restoring, retrying…";
+            StatusText = "Restoring previous session…";
             string? cleanupErr;
             try
             {
@@ -247,6 +280,7 @@ public partial class MainViewModel : ViewModelBase
 
             if (cleanupErr is null)
             {
+                StatusText = "Retrying connection…";
                 try
                 {
                     ok = await Task.Run(() => _tunnel.Up(raw, label));
@@ -265,9 +299,7 @@ public partial class MainViewModel : ViewModelBase
             }
         }
 
-        _busy = false;
-        OnPropertyChanged(nameof(ConnectLabel));
-        OnPropertyChanged(nameof(CanEditEndpoints));
+        Busy = false;
 
         OnTunnelChanged();
         if (ok && _disconnectRequested)
@@ -294,6 +326,10 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
+        CancelEgress();
+        RaiseBusyChanged();
+        OnPropertyChanged(nameof(IsWorking));
+        OnPropertyChanged(nameof(ProgressText));
         try
         {
             await Task.Run(() => _tunnel.Down());
@@ -306,6 +342,9 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             _teardownInFlight = 0;
+            RaiseBusyChanged();
+            OnPropertyChanged(nameof(IsWorking));
+            OnPropertyChanged(nameof(ProgressText));
         }
 
         EgressIp = "-";
@@ -315,15 +354,17 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private async Task RestoreNetwork()
     {
-        if (_busy || _tunnel.IsUp)
+        if (_busy || _teardownInFlight != 0 || _tunnel.IsUp)
         {
             LastError = "Disconnect first, then restore the network.";
             return;
         }
 
         LastError = "";
-        _busy = true;
-        OnPropertyChanged(nameof(CanEditEndpoints));
+        CancelEgress();
+        _disconnectRequested = false;
+        Busy = true;
+        StatusText = "Restoring network…";
         string? err;
         try
         {
@@ -335,8 +376,7 @@ public partial class MainViewModel : ViewModelBase
         }
         finally
         {
-            _busy = false;
-            RaiseBusyChanged();
+            Busy = false;
         }
 
         if (err is not null)
@@ -354,10 +394,57 @@ public partial class MainViewModel : ViewModelBase
         await RefreshEgressAsync();
     }
 
+    private void CancelEgress()
+    {
+        var previous = _egressCts;
+        _egressCts = null;
+        previous?.Cancel();
+        IsCheckingEgress = false;
+    }
+
     private async Task RefreshEgressAsync()
     {
+        // Never let a result from the old tunnel overwrite a disconnect or a
+        // new endpoint. Each request owns/disposes its own cancellation source.
+        if (_busy || _teardownInFlight != 0)
+        {
+            return;
+        }
+
+        CancelEgress();
+        using var cts = new CancellationTokenSource();
+        _egressCts = cts;
+        IsCheckingEgress = true;
         EgressIp = "checking...";
-        EgressIp = await _egress();
+        try
+        {
+            var ip = await _egress(cts.Token);
+            if (ReferenceEquals(_egressCts, cts))
+            {
+                EgressIp = ip;
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Disconnect/switch cancels the optional IP check, not the tunnel.
+        }
+        catch (Exception ex)
+        {
+            Services.GuiLog.Error("Egress: IP check failed", ex);
+            if (ReferenceEquals(_egressCts, cts))
+            {
+                EgressIp = "unavailable — IP not verified; see Logs";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_egressCts, cts))
+            {
+                _egressCts = null;
+                IsCheckingEgress = false;
+                ReloadLogs();
+            }
+        }
     }
 
     [RelayCommand]
@@ -439,11 +526,11 @@ public partial class MainViewModel : ViewModelBase
     private async Task SwitchToAsync(Models.EndpointProfile target)
     {
         LastError = "";
+        CancelEgress();
+        EgressIp = "-";
         _disconnectRequested = false;
-        _busy = true;
+        Busy = true;
         StatusText = "Switching...";
-        OnPropertyChanged(nameof(ConnectLabel));
-        OnPropertyChanged(nameof(CanEditEndpoints));
 
         Services.EndpointSwitchResult result;
         try
@@ -461,9 +548,7 @@ public partial class MainViewModel : ViewModelBase
         }
         finally
         {
-            _busy = false;
-            OnPropertyChanged(nameof(ConnectLabel));
-            RaiseBusyChanged();
+            Busy = false;
         }
 
         if (result.Error is not null)
@@ -474,7 +559,14 @@ public partial class MainViewModel : ViewModelBase
         OnTunnelChanged();
         if (result.Outcome == Services.EndpointSwitchOutcome.Reconnected)
         {
-            await RefreshEgressAsync();
+            if (_disconnectRequested)
+            {
+                await TeardownAsync();
+            }
+            else
+            {
+                await RefreshEgressAsync();
+            }
         }
     }
 
@@ -499,15 +591,22 @@ public partial class MainViewModel : ViewModelBase
             var guiLog = Services.GuiLog.CurrentPath;
             if (!string.IsNullOrEmpty(guiLog) && File.Exists(guiLog))
             {
-                LogText = File.ReadAllText(guiLog);
+                LogText = Services.GuiLog.ReadLogFile(guiLog);
                 return;
             }
 
             var dir = Path.Combine(AppContext.BaseDirectory, "logs");
-            var latest = new DirectoryInfo(dir).GetFiles("*.txt")
+            if (!Directory.Exists(dir))
+            {
+                LogText = "(no logs yet)";
+                return;
+            }
+
+            var latest = new DirectoryInfo(dir).GetFiles()
+                .Where(f => f.Extension is ".log" or ".txt")
                 .OrderByDescending(f => f.LastWriteTime)
                 .FirstOrDefault();
-            LogText = latest is null ? "(no logs yet)" : File.ReadAllText(latest.FullName);
+            LogText = latest is null ? "(no logs yet)" : Services.GuiLog.ReadLogFile(latest.FullName);
         }
         catch (Exception ex)
         {
@@ -586,6 +685,7 @@ public partial class MainViewModel : ViewModelBase
     public void Shutdown(TimeSpan timeout)
     {
         // Persist the latest profile edits even when the user never connected.
+        CancelEgress();
         SaveConfig();
         try
         {

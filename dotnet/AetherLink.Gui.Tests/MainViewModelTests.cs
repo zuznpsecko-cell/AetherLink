@@ -51,7 +51,7 @@ public sealed class MainViewModelTests : IDisposable
         }
     }
 
-    private MainViewModel Create(string? yaml = null)
+    private MainViewModel Create(string? yaml = null, Func<Task<string>>? egress = null)
     {
         if (yaml is not null)
         {
@@ -62,7 +62,7 @@ public sealed class MainViewModelTests : IDisposable
             _tunnel,
             _path,
             uiPost: action => action(),
-            egress: () => Task.FromResult("203.0.113.9"));
+            egress: egress ?? (() => Task.FromResult("203.0.113.9")));
     }
 
     private static void Fill(EndpointProfile endpoint, string name, string addr, string psk = "psk-0123456789abcdef")
@@ -273,4 +273,132 @@ public sealed class MainViewModelTests : IDisposable
         Assert.Equal("default", only.Name);
         Assert.Same(only, vm.SelectedEndpoint);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Connect_ShowsProgressDuringNativeCall_AndClearsIt(bool succeeds)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        _tunnel.UpResult = succeeds;
+        _tunnel.BeforeUp = () =>
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("test did not release connect");
+            }
+        };
+        var vm = Create(TwoEndpoints);
+        var connect = vm.ConnectDisconnectCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(vm.IsWorking);
+            Assert.Contains("Connecting", vm.ProgressText);
+            Assert.False(vm.CanEditEndpoints);
+            // Cancel must remain clickable while the async command is running.
+            Assert.True(vm.ConnectDisconnectCommand.CanExecute(null));
+        }
+        finally
+        {
+            release.Set();
+            await connect;
+        }
+
+        Assert.False(vm.IsWorking);
+        Assert.False(vm.IsCheckingEgress);
+        Assert.True(vm.CanEditEndpoints);
+        Assert.Equal(succeeds, vm.IsUp);
+    }
+
+    [Fact]
+    public async Task Connect_NativeException_ClearsProgress()
+    {
+        _tunnel.BeforeUp = () => throw new InvalidOperationException("native load failed");
+        var vm = Create(TwoEndpoints);
+
+        await vm.ConnectDisconnectCommand.ExecuteAsync(null);
+
+        Assert.False(vm.IsWorking);
+        Assert.True(vm.CanEditEndpoints);
+        Assert.Contains("native load failed", vm.LastError);
+    }
+
+    [Fact]
+    public async Task Disconnect_DuringEgressCheck_DiscardsLateResult()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = Create(TwoEndpoints, () =>
+        {
+            started.TrySetResult();
+            return reply.Task; // Deliberately ignores cancellation: emulate a late reply.
+        });
+        var connect = vm.ConnectDisconnectCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.IsWorking);
+        Assert.True(vm.IsCheckingEgress);
+        Assert.Contains("egress", vm.ProgressText);
+        Assert.True(vm.ConnectDisconnectCommand.CanExecute(null));
+
+        await vm.ConnectDisconnectCommand.ExecuteAsync(null);
+        reply.SetResult("203.0.113.100");
+        await connect;
+
+        Assert.False(vm.IsUp);
+        Assert.False(vm.IsWorking);
+        Assert.False(vm.IsCheckingEgress);
+        Assert.Equal("-", vm.EgressIp);
+    }
+
+    [Fact]
+    public async Task EgressException_DoesNotFailOrDisconnectTunnel()
+    {
+        var vm = Create(TwoEndpoints, () => Task.FromException<string>(new HttpRequestException("DNS failed")));
+
+        await vm.ConnectDisconnectCommand.ExecuteAsync(null);
+
+        Assert.True(vm.IsUp);
+        Assert.False(vm.IsWorking);
+        Assert.Contains("IP not verified", vm.EgressIp);
+        Assert.Empty(vm.LastError);
+    }
+
+
+    [Fact]
+    public async Task Cancel_DuringNativeConnect_DoesNotLeaveLateTunnelUp()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        _tunnel.BeforeUp = () =>
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("test did not release connect");
+            }
+        };
+        var vm = Create(TwoEndpoints);
+        var connect = vm.ConnectDisconnectCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(vm.ConnectDisconnectCommand.CanExecute(null));
+            await vm.ConnectDisconnectCommand.ExecuteAsync(null);
+            // Native Up has not returned yet; cancellation is still pending.
+            Assert.True(vm.IsWorking);
+        }
+        finally
+        {
+            release.Set();
+            await connect;
+        }
+
+        Assert.False(vm.IsUp);
+        Assert.False(vm.IsWorking);
+        Assert.Equal("-", vm.EgressIp);
+    }
+
 }

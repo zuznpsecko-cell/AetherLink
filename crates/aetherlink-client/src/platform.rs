@@ -176,10 +176,25 @@ impl RealPlatform {
     }
 }
 
+/// Build a background network utility without flashing a console in the GUI.
+/// Keep stdout/stderr available to callers for diagnostics; only suppress the
+/// Windows console window, not errors or process exit codes.
+fn background_command(prog: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(prog);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Run a command, returning stdout or a named error (both streams kept short).
 fn run(prog: &str, args: &[String]) -> Result<String> {
     aetherlink_netstack::debug_log(&format!("run: {prog} {}", args.join(" ")));
-    let out = std::process::Command::new(prog)
+    let out = background_command(prog)
         .args(args)
         .output()
         .map_err(|e| ClientError::PlatformError(format!("spawn {prog}: {e}")))?;
@@ -823,5 +838,28 @@ impl Platform for FakePlatform {
 
     fn state_path(&self) -> PathBuf {
         self.state_path.clone()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod background_command_tests {
+    use super::background_command;
+
+    #[test]
+    fn utility_has_no_console_and_preserves_output_and_exit_code() {
+        // No administrator rights or network mutations. Query the actual child
+        // process, rather than asserting how Command happens to format flags.
+        let script = r#"$ErrorActionPreference = 'Stop';
+Add-Type -Namespace AetherLink -Name ConsoleProbe -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();';
+[Console]::Write([AetherLink.ConsoleProbe]::GetConsoleWindow().ToInt64());
+[Console]::Error.Write('diagnostic');
+exit 7"#;
+        let output = background_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .expect("start background PowerShell");
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic"));
     }
 }

@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
-use std::process::Command;
 
 use aetherlink_netstack::tun::Route;
 
@@ -397,7 +396,7 @@ pub fn tun_addr_args(name: &str, ip: &str, prefix: u8) -> Result<Vec<String>> {
 
 /// Run `route print -4` and parse it (read-only, no privileges needed).
 pub fn read_route_table() -> Result<RouteTable> {
-    let out = Command::new("route")
+    let out = super::background_command("route")
         .args(["print", "-4"])
         .output()
         .map_err(|e| ClientError::PlatformError(format!("route print: {e}")))?;
@@ -434,7 +433,7 @@ pub fn decode_cmd_output(raw: &[u8]) -> String {
 
 /// Run `ipconfig /all` and return decoded text (read-only, no privileges).
 pub fn read_ipconfig_text() -> Result<String> {
-    let out = Command::new("ipconfig")
+    let out = super::background_command("ipconfig")
         .args(["/all"])
         .output()
         .map_err(|e| ClientError::PlatformError(format!("ipconfig: {e}")))?;
