@@ -39,13 +39,24 @@
     <string name="problem_psk_too_short">PSK короче 16 байт — возьмите ключ с сервера</string>
     <string name="problem_ca_invalid">CA должен быть PEM (BEGIN CERTIFICATE)</string>
 
+    <string name="profile_prompt">Профиль</string>
+    <string name="profile_new">Новый</string>
+    <string name="profile_rename">Переименовать</string>
+    <string name="profile_delete">Удалить</string>
+    <string name="profile_add_title">Новый профиль</string>
+    <string name="profile_rename_title">Переименовать профиль</string>
+    <string name="profile_delete_title">Удалить профиль</string>
+    <string name="profile_delete_confirm">Удалить профиль «%1$s»?</string>
+    <string name="profile_save">Сохранить</string>
+    <string name="profile_name_hint">Имя профиля</string>
+    <string name="profile_added">Профиль сохранён</string>
+    <string name="profile_renamed">Профиль переименован</string>
+    <string name="profile_deleted">Профиль удалён</string>
+
     <string name="profile_import">Импорт из файла</string>
     <string name="profile_export">Экспорт в файл</string>
     <string name="profile_exported">Профиль сохранён</string>
-    <string name="profile_imported">Профиль загружен</string>
-    <string name="profile_import_title">Импорт профиля</string>
-    <string name="profile_import_replace">Заменить текущие настройки подключения данными из файла? Выбранные приложения не изменятся.</string>
-    <string name="profile_import_confirm">Заменить</string>
+    <string name="profile_imported">Профиль добавлен</string>
     <string name="profile_import_connected">Сначала отключите туннель</string>
     <string name="profile_read_failed">Не удалось прочитать файл</string>
     <string name="profile_write_failed">Не удалось записать файл</string>
