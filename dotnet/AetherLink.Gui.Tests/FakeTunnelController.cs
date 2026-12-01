@@ -15,11 +15,13 @@ internal sealed class FakeTunnelController : ITunnelController
     public string ServerLabel { get; set; } = "";
 
     public bool UpResult { get; set; } = true;
+    public Action? BeforeUp { get; set; }
 
     public event Action? Changed;
 
     public bool Up(string configRaw, string serverLabel)
     {
+        BeforeUp?.Invoke();
         Calls.Add($"up:{serverLabel}:{configRaw}");
         if (UpResult)
         {
