@@ -22,6 +22,8 @@ use aetherlink_netstack::tun::TunPackets;
 use aetherlink_netstack::NetstackError;
 use thiserror::Error;
 
+use crate::platform::Platform as _;
+
 #[derive(Error, Debug)]
 pub enum ClientError {
     #[error("Core error: {0}")]
