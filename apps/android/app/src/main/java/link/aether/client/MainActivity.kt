@@ -7,23 +7,33 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 
 /**
- * The one screen: connection settings, status, Connect/Disconnect and the
- * entry to the app picker. Built in code (a single LinearLayout), no XML.
+ * The one screen: profile selector, connection settings, status,
+ * Connect/Disconnect and the entry to the app picker. Built in code (a single
+ * LinearLayout), no XML. The fields edit the active profile; the app picker
+ * selection is shared by every profile (DEC-013).
  */
 class MainActivity : ComponentActivity() {
     private lateinit var store: ConfigStore
     private lateinit var flow: ConnectFlow
 
+    private lateinit var profileSpinner: Spinner
+    private lateinit var profileAdd: Button
+    private lateinit var profileRename: Button
+    private lateinit var profileDelete: Button
     private lateinit var server: EditText
     private lateinit var sni: EditText
     private lateinit var psk: EditText
@@ -52,6 +62,23 @@ class MainActivity : ComponentActivity() {
         flow = ConnectFlow(this) {
             Toast.makeText(this, R.string.consent_denied, Toast.LENGTH_LONG).show()
         }
+
+        profileSpinner = Spinner(this).apply {
+            prompt = getString(R.string.profile_prompt)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long,
+                ) = onProfileSelected(position)
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+        profileAdd = smallButton(R.string.profile_new) { onAddProfile() }
+        profileRename = smallButton(R.string.profile_rename) { onRenameProfile() }
+        profileDelete = smallButton(R.string.profile_delete) { onDeleteProfile() }
 
         server = field(R.string.hint_server, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         sni = field(R.string.hint_sni, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -83,22 +110,36 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { startActivity(Intent(this@MainActivity, AppPickerActivity::class.java)) }
         }
 
+        val profileButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            listOf(profileAdd, profileRename, profileDelete).forEach { button ->
+                addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            listOf<View>(server, sni, psk, ca, importButton, exportButton, status, toggle, apps)
-                .forEach { addView(it) }
+            listOf<View>(
+                profileSpinner,
+                profileButtons,
+                server,
+                sni,
+                psk,
+                ca,
+                importButton,
+                exportButton,
+                status,
+                toggle,
+                apps,
+            ).forEach { addView(it) }
         }
         setContentView(ScrollView(this).apply { addView(column) })
 
         // Fields are filled only once: a rotation keeps what the user typed.
         if (savedInstanceState == null) {
-            val saved = store.load()
-            server.setText(saved.server)
-            sni.setText(saved.sni)
-            psk.setText(saved.psk)
-            ca.setText(saved.caPem)
+            fillFields(store.loadBook().activeSettings())
         }
+        refreshProfiles(store.loadBook())
     }
 
     override fun onStart() {
@@ -171,8 +212,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importProfileFile(uri: Uri) {
-        // The service read the settings when it connected: replacing them now
-        // would only take effect after a reconnect and would mislead the UI.
+        // The service read the settings when it connected: adding a profile
+        // now would only take effect after a reconnect and would mislead the UI.
         if (ServiceState.current.phase != Phase.IDLE && ServiceState.current.phase != Phase.FAILED) {
             toast(R.string.profile_import_connected)
             return
@@ -195,28 +236,101 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        if (server.text.isBlank() && psk.text.isBlank()) {
-            applyImported(data)
+        // Same as the desktop GUI: the file becomes a NEW profile with a
+        // unique name, selected right away. Nothing on the phone is replaced.
+        store.saveBook(store.loadBook().import(data))
+        finishProfileChange()
+        toast(R.string.profile_imported)
+    }
+
+    /** Spinner: the selection switches the active profile. */
+    private fun onProfileSelected(position: Int) {
+        if (position != profileSpinner.selectedItemPosition) return // stale programmatic event
+        val book = store.loadBook()
+        val target = book.profiles.getOrNull(position) ?: return
+        if (target.id == book.activeId) return // callback from the initial/refreshed selection
+        // The spinner is disabled while the tunnel is up; treat a stray
+        // callback as programmatic and put the selection back.
+        if (ServiceState.current.phase != Phase.IDLE && ServiceState.current.phase != Phase.FAILED) {
+            refreshProfiles(book)
             return
         }
+        save() // edits so far belong to the profile being left
+        store.saveBook(store.loadBook().select(target.id))
+        finishProfileChange()
+    }
 
+    /** Save the current fields as a new named profile and switch to it. */
+    private fun onAddProfile() {
+        val suggested = store.loadBook().uniqueName(ProfileBook.hostOf(currentSettings().server))
+        promptForName(R.string.profile_add_title, suggested) { name ->
+            store.saveBook(store.loadBook().add(name, currentSettings()))
+            finishProfileChange()
+            toast(R.string.profile_added)
+        }
+    }
+
+    private fun onRenameProfile() {
+        val current = store.loadBook().active ?: return
+        promptForName(R.string.profile_rename_title, current.name) { name ->
+            if (name.isBlank()) return@promptForName
+            store.saveBook(store.loadBook().rename(current.id, name))
+            finishProfileChange()
+            toast(R.string.profile_renamed)
+        }
+    }
+
+    private fun onDeleteProfile() {
+        val book = store.loadBook()
+        val current = book.active ?: return
+        if (!book.canRemove) return // the last profile cannot be deleted (DEC-013)
         AlertDialog.Builder(this)
-            .setTitle(R.string.profile_import_title)
-            .setMessage(R.string.profile_import_replace)
-            .setPositiveButton(R.string.profile_import_confirm) { _, _ -> applyImported(data) }
+            .setTitle(R.string.profile_delete_title)
+            .setMessage(getString(R.string.profile_delete_confirm, current.name))
+            .setPositiveButton(R.string.profile_delete) { _, _ ->
+                store.saveBook(store.loadBook().remove(current.id))
+                finishProfileChange()
+                toast(R.string.profile_deleted)
+            }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    /** Replaces the connection fields; the app selection stays untouched. */
-    private fun applyImported(data: ProfileData) {
-        server.setText(data.server)
-        sni.setText(data.sni)
-        psk.setText(data.psk)
-        // Absent ca_pem keeps the current certificate; present clears/replaces.
-        data.caPem?.let { ca.setText(it) }
-        save()
-        toast(R.string.profile_imported)
+    /** Name prompt shared by Add and Rename; a blank answer is ignored. */
+    private fun promptForName(title: Int, prefill: String, onConfirm: (String) -> Unit) {
+        val edit = EditText(this).apply {
+            hint = getString(R.string.profile_name_hint)
+            setText(prefill)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(edit)
+            .setPositiveButton(R.string.profile_save) { _, _ -> onConfirm(edit.text.toString().trim()) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Called after the book changed: reload the fields and the spinner. */
+    private fun finishProfileChange() {
+        val book = store.loadBook()
+        fillFields(book.activeSettings())
+        refreshProfiles(book)
+        render(ServiceState.current)
+    }
+
+    /** Rebuilds the spinner rows; the active profile stays selected. */
+    private fun refreshProfiles(book: ProfileBook) {
+        val names = book.profiles.map { it.name }
+        profileSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            names,
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        val position = book.profiles.indexOfFirst { it.id == book.activeId }.takeIf { it >= 0 } ?: 0
+        if (profileSpinner.selectedItemPosition != position) {
+            profileSpinner.setSelection(position, false)
+        }
     }
 
     private fun render(state: TunnelState) {
@@ -231,9 +345,22 @@ class MainActivity : ComponentActivity() {
         val idle = state.phase == Phase.IDLE || state.phase == Phase.FAILED
         toggle.setText(if (idle) R.string.action_connect else R.string.action_disconnect)
         toggle.isEnabled = state.phase != Phase.DISCONNECTING
-        // Editing settings of a live tunnel would silently not apply. Export
-        // stays available: it only reads the fields already in use.
-        listOf(server, sni, psk, ca, apps, importButton).forEach { it.isEnabled = idle }
+        // Editing settings of a live tunnel would silently not apply: profiles,
+        // fields and import are read-only while connected. Export stays
+        // available: it only reads the fields already in use.
+        listOf(
+            profileSpinner,
+            profileAdd,
+            profileRename,
+            server,
+            sni,
+            psk,
+            ca,
+            apps,
+            importButton,
+        ).forEach { it.isEnabled = idle }
+        // The last profile cannot be deleted, connected or not.
+        profileDelete.isEnabled = idle && store.loadBook().canRemove
     }
 
     private fun save() {
@@ -253,12 +380,19 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun profileData(settings: ClientSettings): ProfileData = ProfileData(
-        name = settings.server.substringBeforeLast(':'),
+        name = ProfileBook.hostOf(settings.server),
         server = settings.server,
         sni = settings.sni,
         psk = settings.psk,
         caPem = settings.caPem,
     )
+
+    private fun fillFields(settings: ClientSettings) {
+        server.setText(settings.server)
+        sni.setText(settings.sni)
+        psk.setText(settings.psk)
+        ca.setText(settings.caPem)
+    }
 
     private fun toast(message: Int) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -295,6 +429,15 @@ class MainActivity : ComponentActivity() {
         // inputType alone decides single/multi line; setSingleLine() after a
         // password type would replace the masking transformation.
         inputType = type
+    }
+
+    private fun smallButton(label: Int, onClick: () -> Unit): Button = Button(this).apply {
+        text = getString(label)
+        // Default Material buttons are upper-case and wider; these three share
+        // one row, so keep them compact.
+        isAllCaps = false
+        textSize = 13f
+        setOnClickListener { onClick() }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

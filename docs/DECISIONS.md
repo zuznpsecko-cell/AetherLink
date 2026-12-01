@@ -308,7 +308,7 @@ passive observation and unsolicited connection attempts.
 ## DEC-013: Endpoint Profiles in Client YAML
 
 **Date:** 2026-10-27
-**Status:** Accepted (Windows GUI; Android deferred)
+**Status:** Accepted (Windows GUI; Android accepted 2026-12-01)
 
 ### Context
 The Windows GUI exposed exactly one server (`server_addr`, `outer_sni`,
@@ -337,6 +337,28 @@ protocol surface and break the thin-host rule.
   profile cannot be deleted. PSK stays plaintext in YAML as before and is
   never logged.
 
+### Android implementation (2026-12-01)
+
+The non-goal above is lifted: the Android client keeps the same model
+without a second config path in the core.
+
+- The list (`ProfileBook`) plus the active id is one JSON document in the
+  existing private `SharedPreferences` (`profiles_json`); the active profile
+  is mirrored into the legacy single-server keys on every save, exactly like
+  the GUI mirrors into `client.server_addr`. The service keeps reading
+  `ConfigStore.load()` and never learns about the list.
+- A pre-profiles install migrates into one profile named `default`; a
+  corrupt list is rebuilt from the mirror instead of losing the last known
+  settings.
+- Import adds the file as a **new** profile with a unique name and selects
+  it (GUI parity); it no longer replaces the current fields, so there is no
+  confirmation dialog. Export always writes the active profile.
+- Switching, editing and import are disabled while the tunnel is up (the
+  Android service reads the config once at connect): no silent mid-session
+  replacement, matching the desktop rule that edits apply on reconnect.
+- The app-picker selection stays shared across profiles, like routing rules
+  on the desktop.
+
 ### Rationale
 - One protocol stack (Rust) and one document (YAML): the GUI adds a list and a
   mirror, not a second config path. `gui_endpoint_list_is_ignored_by_core`
@@ -351,8 +373,9 @@ protocol surface and break the thin-host rule.
 - Automatic failover, health checks, latency probes, subscriptions, QR/import,
   PSK encryption at rest, and endpoint lists in core/FFI/CLI. Revisit with
   measured need as separate DECs.
-- Android UI profiles: separate effort after live Windows testing; it can read
-  the same `client.endpoints` shape later.
+- ~~Android UI profiles: separate effort after live Windows testing; it can
+  read the same `client.endpoints` shape later.~~ Done 2026-12-01, see the
+  Android implementation below.
 
 ### Tests
 - `dotnet/AetherLink.Gui.Tests`: EndpointRules (14), EndpointBook (11),

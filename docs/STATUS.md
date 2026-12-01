@@ -15,7 +15,8 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 - **Протокол v2** (DEC-014, DEC-016): ломающее изменение, клиент и сервер обновляются
   вместе; v1-пир получает отказ на байте preface.
 - **Платформы:** сервер — Linux/Windows; десктоп-клиент — **только Windows** (Linux TUN
-  не реализован); Android — Rust-часть и Kotlin-хост готовы, на устройстве не проверено (`docs/ANDROID.md`).
+  не реализован); Android — Rust-часть и Kotlin-хост готовы, профили подключений
+  добавлены (DEC-013), на устройстве не проверено (`docs/ANDROID.md`).
 - Решения: DEC-001…DEC-025 в `docs/DECISIONS.md`.
 
 ## Overview
@@ -38,7 +39,7 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 | **Phase 11: Testing + Docs** | 🔄 Partial | PLAN_FINAL_TDD.md is the live plan; DoD checklist below |
 | **Phase 12: Windows Wintun** | ✅ Done | Version pinned, host load path + deploy note; session bring-up and live up/down proven (LIVE_W4, live tunnel vs VPS) |
 | **Phase 13: .NET Hosts** | ✅ Done | Server/Client build 0/0, thin (grep-enforced), status cmd, quickstart scripts |
-| **Phase 14: Android** | 🔄 Partial | Rust side + Kotlin host done: Activity, app picker, foreground VpnService, `clientConnect` with `VpnService.protect()` → `establish()` → `clientAttachTun`, pump health polling; CI builds the APK and runs L1. Not yet run on a device (L2) |
+| **Phase 14: Android** | 🔄 Partial | Rust side + Kotlin host done: Activity with named profiles (add/rename/delete/import-as-new/export, DEC-013 on `SharedPreferences`), app picker, foreground VpnService, `clientConnect` with `VpnService.protect()` → `establish()` → `clientAttachTun`, pump health polling; CI builds the APK and runs L1. Not yet run on a device (L2) |
 | **Phase 15: Deploy Scripts** | ✅ Done | install/uninstall from dist + example configs + checks |
 | **Phase 16: Final Integration** | 🔄 Partial | E2E over localhost green; live tunnel vs VPS on Windows proven; full live runbook (I6) pending |
 | **Phase 17: GUI endpoint profiles** | ✅ Done (code) | `client.endpoints` + mirror, 49/49 .NET tests, `check_gui_endpoints.ps1`; live switching matrix pending admin/VPS |
