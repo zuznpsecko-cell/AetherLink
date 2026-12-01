@@ -51,6 +51,12 @@ foreach ($cmd in @("AddEndpointCommand", "DuplicateEndpointCommand", "DeleteEndp
 }
 Check "ui shows endpoint address" (Has-Text $window "SelectedEndpoint.ServerAddr")
 
+# DataGrid is a separate package: FluentTheme alone does not render its rows.
+Check "ui loads DataGrid Fluent theme" (Has-Text "$gui/App.axaml" "Avalonia.Controls.DataGrid/Themes/Fluent.xaml")
+Check "ui binds rule list" (Has-Text $window 'ItemsSource="\{Binding Rules\}"')
+Check "ui selects added rule" (Has-Text $window 'SelectedItem="\{Binding SelectedRule')
+Check "ui binds Add rule command" (Has-Text $window "AddRuleCommand")
+
 # --- thin host / no skeletons ---
 $sources = @(Get-ChildItem $gui -Recurse -Filter *.cs |
     Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' })

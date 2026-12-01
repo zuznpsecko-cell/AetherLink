@@ -94,4 +94,32 @@ public sealed class EgressServiceTests
             () => EgressService.GetEgressIpAsync(http, cts.Token));
         Assert.Single(handler.Requests);
     }
+
+    [Fact]
+    public async Task NameResolutionFailure_IsReportedAsDnsFailure_NotProviderOutage()
+    {
+        using var handler = new Handler((_, _) => Task.FromException<HttpResponseMessage>(
+            new HttpRequestException(HttpRequestError.NameResolutionError, "host not found")));
+        using var http = new HttpClient(handler);
+
+        var result = await EgressService.GetEgressIpAsync(http);
+
+        Assert.Contains("DNS resolution failed", result);
+        Assert.Contains("IP not verified", result);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task NameResolutionFailure_WithSuccessfulFallback_ReturnsIp()
+    {
+        var calls = 0;
+        using var handler = new Handler((_, _) => ++calls == 1
+            ? Task.FromException<HttpResponseMessage>(new HttpRequestException(
+                HttpRequestError.NameResolutionError, "host not found"))
+            : Task.FromResult(Reply("198.51.100.7")));
+        using var http = new HttpClient(handler);
+
+        Assert.Equal("198.51.100.7", await EgressService.GetEgressIpAsync(http));
+    }
+
 }

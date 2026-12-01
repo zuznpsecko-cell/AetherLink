@@ -401,4 +401,53 @@ public sealed class MainViewModelTests : IDisposable
         Assert.Equal("-", vm.EgressIp);
     }
 
+
+    [Fact]
+    public void AddRule_AddsVisibleName_AndSelectsNewRow()
+    {
+        var vm = Create();
+
+        vm.AddRuleCommand.Execute(null);
+        vm.AddRuleCommand.Execute(null);
+
+        Assert.Equal(2, vm.Rules.Count);
+        Assert.Equal("rule", vm.Rules[0].Name);
+        Assert.Equal("rule 2", vm.Rules[1].Name);
+        Assert.Same(vm.Rules[1], vm.SelectedRule);
+        Assert.Equal("direct", vm.SelectedRule!.Action);
+        Assert.Equal("domain", vm.SelectedRule.WhenKind);
+    }
+
+    [Fact]
+    public void RemoveRule_SelectsRemainingRow_ThenClearsSelection()
+    {
+        var vm = Create();
+        vm.AddRuleCommand.Execute(null);
+        vm.AddRuleCommand.Execute(null);
+
+        vm.RemoveRuleCommand.Execute(vm.SelectedRule);
+        Assert.Same(Assert.Single(vm.Rules), vm.SelectedRule);
+
+        vm.RemoveRuleCommand.Execute(vm.SelectedRule);
+        Assert.Empty(vm.Rules);
+        Assert.Null(vm.SelectedRule);
+    }
+
+    [Fact]
+    public void AddedRule_RoundTripsAfterEditing()
+    {
+        var vm = Create();
+        vm.AddRuleCommand.Execute(null);
+        vm.SelectedRule!.WhenValue = "example.com";
+        vm.SaveConfig();
+
+        var loaded = Create();
+
+        var rule = Assert.Single(loaded.Rules);
+        Assert.Equal("rule", rule.Name);
+        Assert.Equal("domain", rule.WhenKind);
+        Assert.Equal("example.com", rule.WhenValue);
+        Assert.Equal("direct", rule.Action);
+    }
+
 }

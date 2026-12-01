@@ -151,11 +151,23 @@ fn validate_desktop_routes(rules: &Ruleset, snap: &Snapshot) -> Result<()> {
 /// Refuses when a state file already exists (a previous `up` is live or died
 /// without cleanup): run `down`/`force_cleanup` first, never stack tunnels.
 pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
+    up_resolved(platform, config).map(|_| ())
+}
+
+/// Desktop bring-up also returns the exact pinned peer. Connecting must use
+/// this address, not re-resolve a hostname after DNS points at an unstarted pump.
+pub(crate) fn up_resolved(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+) -> Result<SocketAddr> {
     let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
-    let (host, _port) = config
+    let (host, port) = config
         .server_addr
         .rsplit_once(':')
         .ok_or_else(|| ClientError::ConfigError("server_addr must be host:port".to_string()))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| ClientError::ConfigError("server_addr port invalid".to_string()))?;
     let state_path = platform.state_path();
     if state_path.exists() {
         return Err(ClientError::StaleState(
@@ -299,18 +311,20 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         return Err(e);
     }
     aetherlink_netstack::debug_log("up: default-via-tun ok");
-    // 8. DNS into the tunnel.
-    if let Err(e) = platform.force_dns(VIRTUAL_DNS_IP) {
-        failed(platform, &applied);
-        return Err(e);
-    }
+    // 8. Journal DNS BEFORE the first mutation: the Windows operation spans
+    // TUN and physical adapters and may fail/crash after changing only one.
+    // TunUp already journals cleanup of DNS on our ephemeral TUN adapter.
     applied.push(AppliedChange::DnsOverride(snap.dns_servers.clone()));
     if let Err(e) = persist(&applied, tun_ifindex) {
         failed(platform, &applied);
         return Err(e);
     }
+    if let Err(e) = platform.force_dns(VIRTUAL_DNS_IP) {
+        failed(platform, &applied);
+        return Err(e);
+    }
     aetherlink_netstack::debug_log("up: dns ok");
-    Ok(())
+    Ok(SocketAddr::new(server_ip, port))
 }
 
 /// Down: replay the applied-change log, consume the state file, destroy TUN.

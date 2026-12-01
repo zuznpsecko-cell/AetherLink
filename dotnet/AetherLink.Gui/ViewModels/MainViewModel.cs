@@ -70,6 +70,9 @@ public partial class MainViewModel : ViewModelBase
 
     public ObservableCollection<Models.RouteRule> Rules { get; } = new();
 
+    [ObservableProperty]
+    public partial Models.RouteRule? SelectedRule { get; set; }
+
     public ObservableCollection<Models.EndpointProfile> Endpoints => _book.Items;
 
     [ObservableProperty]
@@ -571,14 +574,29 @@ public partial class MainViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void AddRule() => Rules.Add(new Models.RouteRule());
+    private void AddRule()
+    {
+        var name = "rule";
+        for (var suffix = 2; Rules.Any(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)); suffix++)
+        {
+            name = $"rule {suffix}";
+        }
+
+        var rule = new Models.RouteRule { Name = name };
+        Rules.Add(rule);
+        SelectedRule = rule;
+    }
 
     [RelayCommand]
     private void RemoveRule(Models.RouteRule? r)
     {
         if (r is not null)
         {
-            Rules.Remove(r);
+            var index = Rules.IndexOf(r);
+            if (Rules.Remove(r) && ReferenceEquals(SelectedRule, r))
+            {
+                SelectedRule = Rules.Count == 0 ? null : Rules[Math.Min(index, Rules.Count - 1)];
+            }
         }
     }
 
@@ -634,6 +652,7 @@ public partial class MainViewModel : ViewModelBase
             DnsMode = cfg.FullTunnel.DnsMode;
             FullTunnel = cfg.FullTunnel.Enabled;
             RaiseBookChanged();
+            SelectedRule = null;
             Rules.Clear();
             foreach (var r in cfg.Routing.Rules)
             {

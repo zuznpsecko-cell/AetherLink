@@ -112,6 +112,11 @@ pub trait Platform: Send {
         Err(pending("force_dns"))
     }
 
+    /// Clear cached answers after the pump is live, or after DNS restoration.
+    fn flush_dns_cache(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Point an interface's DNS back at DHCP (default: pending).
     ///
     /// Self-heal for stale tunnel DNS: a teardown that died before writing
@@ -461,9 +466,24 @@ impl Platform for RealPlatform {
 
     fn force_dns(&mut self, dns_ip: Ipv4Addr) -> Result<()> {
         let iface = self.default_iface()?;
-        aetherlink_netstack::debug_log(&format!("force_dns: {dns_ip} on {iface}"));
-        let args = windows::dns_set_args(&iface, &dns_ip.to_string());
-        run("netsh", &args)?;
+        let tun_iface = self
+            .tun
+            .as_ref()
+            .and_then(|tun| tun.lock().ok().map(|tun| tun.name.clone()))
+            .ok_or_else(|| ClientError::PlatformError("no live TUN for DNS".to_string()))?;
+        aetherlink_netstack::debug_log(&format!(
+            "force_dns: {dns_ip} on TUN {tun_iface} and physical {iface}"
+        ));
+        for args in windows::dns_force_args(&tun_iface, &iface, &dns_ip.to_string()) {
+            run("netsh", &args)?;
+        }
+        Ok(())
+    }
+
+    fn flush_dns_cache(&mut self) -> Result<()> {
+        if cfg!(windows) {
+            run("ipconfig", &["/flushdns".to_string()])?;
+        }
         Ok(())
     }
 
@@ -475,7 +495,7 @@ impl Platform for RealPlatform {
         };
         aetherlink_netstack::debug_log(&format!("reset_dns_dhcp: {iface} -> dhcp"));
         run("netsh", &windows::dns_dhcp_args(&iface))?;
-        Ok(())
+        self.flush_dns_cache()
     }
 
     fn restore(&mut self, snap: &Snapshot) -> Result<()> {
@@ -570,11 +590,18 @@ impl Platform for RealPlatform {
                         }
                     }
                 }
-                RestoreOp::TunDown(_name) => {
-                    // End the session AND delete the adapter we opened.
-                    // (Crash recovery holds no handle — drop_tun reports
-                    // shared/missing and the adapter stays for reuse.)
-                    self.drop_tun()
+                RestoreOp::TunDown(name) => {
+                    // TUN DNS belongs to this journaled adapter. Reset it even
+                    // without a live handle (crash recovery), otherwise Windows
+                    // keeps choosing a dead resolver after physical DNS restores.
+                    let dns = if cfg!(windows) {
+                        run("powershell.exe", &windows::dns_reset_tun_args(name)).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    // Always release the adapter even if the DNS reset failed.
+                    let dropped = self.drop_tun();
+                    dns.and(dropped)
                 }
                 RestoreOp::RestoreDns(servers) => {
                     // Target the persisted up-time interface; only legacy
@@ -592,6 +619,16 @@ impl Platform for RealPlatform {
                     aetherlink_netstack::debug_log(&format!("replay: {op:?}: {e}"));
                     issues.push(format!("{op:?}: {e}"));
                 }
+            }
+        }
+        if state.applied.iter().any(|change| {
+            matches!(
+                change,
+                aetherlink_netstack::tun::AppliedChange::DnsOverride(_)
+            )
+        }) {
+            if let Err(e) = self.flush_dns_cache() {
+                issues.push(format!("flush DNS cache: {e}"));
             }
         }
         if issues.is_empty() {
@@ -809,10 +846,20 @@ impl Platform for FakePlatform {
     }
 
     fn force_dns(&mut self, dns_ip: Ipv4Addr) -> Result<()> {
-        self.fail(Step::DnsForce)?;
+        // A real multi-adapter operation may fail AFTER changing one adapter.
+        let journaled =
+            aetherlink_netstack::tun::UpState::load(&self.state_path).is_ok_and(|state| {
+                state.applied.iter().any(|change| {
+                    matches!(
+                        change,
+                        aetherlink_netstack::tun::AppliedChange::DnsOverride(_)
+                    )
+                })
+            });
+        self.log.push(format!("observe:dns_journaled={journaled}"));
         self.dns = vec![dns_ip.to_string()];
         self.log.push(format!("apply:force_dns {dns_ip}"));
-        Ok(())
+        self.fail(Step::DnsForce)
     }
 
     fn reset_dns_dhcp(&mut self, iface: &str) -> Result<()> {

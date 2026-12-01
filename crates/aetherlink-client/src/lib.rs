@@ -13,7 +13,7 @@ pub mod pump;
 pub mod routing;
 pub mod threads;
 
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use aetherlink_core::CoreError;
@@ -66,6 +66,8 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 pub struct Client {
     config: config::ClientConfig,
     up: bool,
+    /// Peer resolved and pinned before changing desktop DNS/routes.
+    desktop_peer: Option<SocketAddr>,
     pump: Option<threads::PumpHandle>,
     platform: platform::RealPlatform,
     /// Android: transport connected by `android_connect`, parked until the
@@ -79,6 +81,7 @@ impl Client {
         Ok(Self {
             config: config::ClientConfig::parse(&doc)?,
             up: false,
+            desktop_peer: None,
             pump: None,
             platform: platform::RealPlatform::new(),
             pending: None,
@@ -91,6 +94,7 @@ impl Client {
         Self {
             config,
             up: false,
+            desktop_peer: None,
             pump: None,
             platform: platform::RealPlatform::new(),
             pending: None,
@@ -102,7 +106,7 @@ impl Client {
         if self.up {
             return Ok(());
         }
-        lifecycle::up(&mut self.platform, &self.config)?;
+        self.desktop_peer = Some(lifecycle::up_resolved(&mut self.platform, &self.config)?);
         self.up = true;
         Ok(())
     }
@@ -112,7 +116,7 @@ impl Client {
         if self.up {
             return Ok(());
         }
-        lifecycle::up(platform, &self.config)?;
+        self.desktop_peer = Some(lifecycle::up_resolved(platform, &self.config)?);
         self.up = true;
         Ok(())
     }
@@ -121,6 +125,7 @@ impl Client {
     pub fn down(&mut self) -> Result<()> {
         self.stop_pump();
         lifecycle::down(&mut self.platform)?;
+        self.desktop_peer = None;
         self.up = false;
         Ok(())
     }
@@ -176,8 +181,8 @@ impl Client {
             .platform
             .tun_handle()
             .ok_or_else(|| ClientError::PlatformError("no live TUN (up first)".to_string()))?;
-        let tunnel = lifecycle::connect(&self.config, verifier.clone())?;
-        let mut reconnect_cfg = self.config.clone();
+        let mut reconnect_cfg = self.transport_config();
+        let tunnel = lifecycle::connect(&reconnect_cfg, verifier.clone())?;
         if let Ok(peer) = tunnel.stream.sock.peer_addr() {
             reconnect_cfg.server_addr = peer.to_string();
         }
@@ -193,6 +198,15 @@ impl Client {
         Ok(())
     }
 
+    /// Preserve configured SNI/identity while dialing only the route-pinned IP.
+    fn transport_config(&self) -> config::ClientConfig {
+        let mut config = self.config.clone();
+        if let Some(peer) = self.desktop_peer {
+            config.server_addr = peer.to_string();
+        }
+        config
+    }
+
     /// Full bring-up: platform `up` + transport attach; rolls the platform
     /// back down when the transport fails so no half-tunnel survives.
     pub fn up_full(
@@ -202,9 +216,17 @@ impl Client {
         if self.up {
             return Ok(());
         }
-        lifecycle::up(&mut self.platform, &self.config)?;
-        if let Err(e) = self.attach_transport(verifier) {
+        self.desktop_peer = Some(lifecycle::up_resolved(&mut self.platform, &self.config)?);
+        // Only flush Windows' negative DNS cache once requests can actually
+        // cross the tunnel. Flushing before the pump starts can immediately
+        // repopulate it with failures from background application lookups.
+        if let Err(e) = self
+            .attach_transport(verifier)
+            .and_then(|()| self.platform.flush_dns_cache())
+        {
+            self.stop_pump();
             let _ = lifecycle::down(&mut self.platform);
+            self.desktop_peer = None;
             self.up = false;
             return Err(e);
         }
@@ -324,6 +346,7 @@ impl Client {
             "pump_alive": self.pump.as_ref().is_some_and(|p| p.is_alive()),
             "pump_error": pump_error,
             "server": self.config.server_addr,
+            "server_peer": self.desktop_peer,
             "dns_mode": self.config.dns_mode,
         }))
         .map_err(|e| ClientError::PlatformError(format!("status encode: {e}")))
@@ -355,5 +378,30 @@ impl Client {
             rule.validate()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod desktop_dns_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_transport_uses_pinned_ip_without_changing_sni_or_profile() {
+        let mut client = Client::new(serde_json::json!({
+            "server_addr": "never-resolve-after-up.invalid:8443",
+            "outer_sni": "tls.example.com",
+            "psk": "test-only-psk-0123456789",
+        }))
+        .expect("client");
+        client.desktop_peer = Some("192.0.2.10:8443".parse().expect("peer"));
+
+        let transport = client.transport_config();
+
+        assert_eq!(transport.server_addr, "192.0.2.10:8443");
+        assert_eq!(transport.outer_sni, "tls.example.com");
+        assert_eq!(
+            client.config.server_addr,
+            "never-resolve-after-up.invalid:8443"
+        );
     }
 }

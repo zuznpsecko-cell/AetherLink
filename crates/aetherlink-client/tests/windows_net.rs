@@ -5,9 +5,9 @@
 //! proves parsing against the real machine without privileges.
 
 use aetherlink_client::platform::windows::{
-    dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, parse_ipconfig,
-    parse_route_print, prefix_to_mask, route_add_args, route_add_if_args, route_delete_args,
-    route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
+    dns_dhcp_args, dns_force_args, dns_reset_tun_args, dns_set_args, iface_admin_args,
+    iface_metric_args, parse_ipconfig, parse_route_print, prefix_to_mask, route_add_args,
+    route_add_if_args, route_delete_args, route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
 };
 
 const ROUTE_PRINT: &str = "\
@@ -158,8 +158,34 @@ fn dns_arg_builders() {
             "Ethernet0".to_string(),
             "static".to_string(),
             "10.255.0.1".to_string(),
+            "validate=no".to_string(),
         ],
     );
+}
+
+#[test]
+fn dns_forcing_configures_tun_first_and_physical_without_external_resolver() {
+    let commands = dns_force_args("aether0", "Ethernet 3", "10.255.0.1");
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0], dns_set_args("aether0", "10.255.0.1"));
+    assert_eq!(commands[1], dns_set_args("Ethernet 3", "10.255.0.1"));
+    for args in &commands {
+        assert_eq!(args.last().map(String::as_str), Some("validate=no"));
+        assert_eq!(args[6], "10.255.0.1");
+    }
+}
+
+#[test]
+fn tun_dns_reset_is_exact_idempotent_and_does_not_create_adapters() {
+    let args = dns_reset_tun_args("aether'0");
+    assert_eq!(&args[..3], &["-NoProfile", "-NonInteractive", "-Command"]);
+    let script = &args[3];
+    assert!(script.contains("$alias = 'aether''0'"));
+    assert!(script.contains("$_.Name -eq $alias"));
+    assert!(script.contains("foreach ($adapter in $adapters)"));
+    assert!(script.contains("-ResetServerAddresses"));
+    assert!(!script.contains("New-Net"));
+    assert!(!script.contains("-ServerAddresses"));
 }
 
 #[test]

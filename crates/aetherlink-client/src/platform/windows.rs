@@ -288,6 +288,8 @@ pub fn route_delete_args(dest_cidr: &str, gateway: &str) -> Result<Vec<String>> 
 }
 
 /// Arg vector for `netsh interface ip set dnsservers <iface> static <dns>`.
+/// Skip netsh's DNS reachability probe: the pump has not started yet during
+/// bring-up, so validation would query a deliberately not-yet-live resolver.
 #[must_use]
 pub fn dns_set_args(iface: &str, dns: &str) -> Vec<String> {
     vec![
@@ -298,6 +300,37 @@ pub fn dns_set_args(iface: &str, dns: &str) -> Vec<String> {
         iface.to_string(),
         "static".to_string(),
         dns.to_string(),
+        "validate=no".to_string(),
+    ]
+}
+
+/// Configure the resolver on TUN first (correct source interface/address for
+/// Windows DNS Client), then replace physical DNS to prevent LAN-DNS fallback.
+#[must_use]
+pub fn dns_force_args(tun_iface: &str, physical_iface: &str, dns: &str) -> Vec<Vec<String>> {
+    vec![
+        dns_set_args(tun_iface, dns),
+        dns_set_args(physical_iface, dns),
+    ]
+}
+
+/// Clear DNS on our journaled TUN adapter, even after a crash lost its handle.
+/// Missing adapter is success; no adapter is created and no wildcard is used.
+#[must_use]
+pub fn dns_reset_tun_args(name: &str) -> Vec<String> {
+    let name = name.replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; $alias = '{name}'; \
+         $adapters = @(Get-NetAdapter -IncludeHidden | Where-Object {{ $_.Name -eq $alias }}); \
+         foreach ($adapter in $adapters) {{ \
+         Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses \
+         -ErrorAction Stop }}"
+    );
+    vec![
+        "-NoProfile".to_string(),
+        "-NonInteractive".to_string(),
+        "-Command".to_string(),
+        script,
     ]
 }
 

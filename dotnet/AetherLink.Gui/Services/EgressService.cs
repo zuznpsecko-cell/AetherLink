@@ -25,6 +25,7 @@ internal static class EgressService
         // Use plain-text endpoints, not the provider's HTML home page. A
         // provider outage/rate limit should not masquerade as a tunnel error.
         string[] providers = ["https://api.ipify.org", "https://ifconfig.me/ip"];
+        var dnsFailed = false;
         foreach (var provider in providers)
         {
             token.ThrowIfCancellationRequested();
@@ -60,12 +61,19 @@ internal static class EgressService
             catch (HttpRequestException ex)
             {
                 // Includes status, TLS/DNS/socket details and inner exceptions.
-                GuiLog.Error($"Egress: request to {provider} failed", ex);
+                dnsFailed |= ex.HttpRequestError == HttpRequestError.NameResolutionError;
+                GuiLog.Error($"Egress: request to {provider} failed ({ex.HttpRequestError})", ex);
             }
         }
 
         token.ThrowIfCancellationRequested();
         GuiLog.Warn("Egress: all providers failed; IP not verified (this does not change tunnel state)");
+        if (dnsFailed)
+        {
+            GuiLog.Warn("Egress: name resolution failed. Check virtual DNS 10.255.0.1 on aether0, tunnel traffic and server DNS upstreams; no ISP DNS fallback was attempted.");
+            return "unavailable — IP not verified (DNS resolution failed); see Logs";
+        }
+
         return "unavailable — IP not verified; see Logs";
     }
 }

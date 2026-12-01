@@ -264,6 +264,9 @@ fn client_status_reflects_lifecycle() {
         serde_json::from_str(&client.status().expect("status")).expect("json");
     assert_eq!(v["up"], true);
     assert_eq!(v["dns_mode"], "tunnel");
+    assert_eq!(v["server_peer"], "93.184.216.34:443");
+    assert_eq!(v["server"], "example.com:443");
+    assert!(plat.has_pinned("93.184.216.34"));
 }
 
 #[test]
@@ -370,4 +373,29 @@ fn ipv6_recovery_state_survives_restore_failure() {
     assert!(force_cleanup_for_with(HostKind::Desktop, &mut platform, &path).is_err());
     assert!(path.exists());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn dns_intent_is_persisted_before_partial_failure_and_rolled_back() {
+    let path = temp_state("dns-partial-failure");
+    let _ = std::fs::remove_file(&path);
+    let mut plat = FakePlatform::failing_at(Step::DnsForce, path.clone());
+
+    assert!(lifecycle::up(&mut plat, &test_config()).is_err());
+
+    assert!(plat
+        .call_log()
+        .iter()
+        .any(|c| c == "observe:dns_journaled=true"));
+    assert!(plat
+        .call_log()
+        .iter()
+        .any(|c| c == "apply:force_dns 10.255.0.1"));
+    assert_eq!(plat.dns(), &vec!["192.168.1.1".to_string()]);
+    assert_eq!(
+        plat.routes().get("default").map(String::as_str),
+        Some("192.168.1.1")
+    );
+    assert!(!plat.tun_exists());
+    assert!(!path.exists());
 }
