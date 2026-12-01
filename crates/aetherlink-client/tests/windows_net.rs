@@ -346,7 +346,22 @@ fn ipv6_firewall_rule_is_owned_verified_and_removed() {
     let add = ipv6_block_args().join(" ");
     let remove = ipv6_unblock_args().join(" ");
     assert!(add.contains("AetherLink-Block-IPv6"));
-    assert!(add.contains("-RemoteAddress '::/0'"));
+    // Windows Firewall rejects ::/0 on some versions. Check the actual range
+    // endpoints, not only the command name: it must cover IPv6, not IPv4.
+    let range = add
+        .split("-RemoteAddress '")
+        .nth(1)
+        .and_then(|tail| tail.split('\'').next())
+        .expect("remote address range");
+    let (start, end) = range.split_once('-').expect("IPv6 range");
+    assert_eq!(
+        start.parse::<std::net::Ipv6Addr>().unwrap(),
+        std::net::Ipv6Addr::UNSPECIFIED
+    );
+    assert_eq!(
+        end.parse::<std::net::Ipv6Addr>().unwrap().octets(),
+        [255; 16]
+    );
     assert!(add.contains("-Action Block"));
     assert!(add.contains("-PolicyStore ActiveStore"));
     assert!(add.contains("AllowLocalFirewallRules"));

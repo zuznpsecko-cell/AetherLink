@@ -144,6 +144,10 @@ jobs:
           }
           exit $status
 
+      - name: Check IPv6 firewall range on Windows
+        shell: pwsh
+        run: ./scripts/check_windows_ipv6_firewall.ps1
+
       - name: Build release FFI library
         run: cargo build --locked --release -p aetherlink-ffi
 
