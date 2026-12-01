@@ -37,12 +37,18 @@ object ConfigCodec {
 
     private val HOST_PORT = Regex("""^([A-Za-z0-9.\-]+):(\d{1,5})$""")
     private val HOST_ONLY = Regex("""^[A-Za-z0-9.\-]+$""")
+    // IPv6 literals must be bracketed, as in the core and URI syntax.
+    private val IPV6 = Regex("""^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$""")
     private const val CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
 
-    /** `host[:port]` -> `host:port` (port 443 by default); null if malformed. */
+    /** `host[:port]` or `[ipv6][:port]` -> canonical; null if malformed. */
     fun normalizeServer(raw: String): String? {
         val text = raw.trim()
         if (text.isEmpty()) return null
+        IPV6.matchEntire(text)?.let { match ->
+            val port = match.groupValues[2].ifEmpty { DEFAULT_PORT.toString() }.toInt()
+            return if (port in 1..65535) "[${match.groupValues[1]}]:$port" else null
+        }
         val match = HOST_PORT.matchEntire(text)
         if (match != null) {
             val port = match.groupValues[2].toInt()

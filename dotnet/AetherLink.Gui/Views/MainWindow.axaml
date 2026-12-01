@@ -49,6 +49,12 @@
                             <Button Content="Delete" Command="{Binding DeleteEndpointCommand}"
                                     IsEnabled="{Binding CanDeleteEndpoint}"
                                     HorizontalAlignment="Stretch" />
+                            <Button Content="Export profile…" Click="OnExportProfile"
+                                    IsEnabled="{Binding HasSelection}"
+                                    HorizontalAlignment="Stretch" />
+                            <Button Content="Import profile…" Click="OnImportProfile"
+                                    IsEnabled="{Binding CanEditEndpoints}"
+                                    HorizontalAlignment="Stretch" />
                         </StackPanel>
                         <ListBox ItemsSource="{Binding Endpoints}"
                                  SelectedItem="{Binding SelectedEndpoint, Mode=TwoWay}"

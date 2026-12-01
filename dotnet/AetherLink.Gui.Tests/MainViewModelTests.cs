@@ -245,6 +245,103 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
+    public void ImportProfileFile_AddsSelectsAndSaves()
+    {
+        var vm = Create(TwoEndpoints);
+        var file = Path.Combine(_dir, "import.aether");
+        File.WriteAllText(file, ProfileFile.ToJson(new EndpointProfile
+        {
+            Name = "phone",
+            ServerAddr = "phone.example.com:443",
+            OuterSni = "sni.example.com",
+            Psk = "psk-phone-0123456789",
+        }));
+
+        var error = vm.ImportProfileFrom(file);
+
+        Assert.Null(error);
+        Assert.Equal(3, vm.Endpoints.Count);
+        Assert.Equal("phone", vm.SelectedEndpoint!.Name);
+        var saved = ConfigService.Load(_path);
+        Assert.Contains(saved.Client.Endpoints,
+            e => e.Name == "phone" && e.ServerAddr == "phone.example.com:443");
+        Assert.Equal("phone", saved.Client.ActiveEndpoint);
+    }
+
+    [Fact]
+    public void ImportProfileFile_KeepsExistingNamesUnique()
+    {
+        var vm = Create(TwoEndpoints);
+        var file = Path.Combine(_dir, "duplicate.aether");
+        File.WriteAllText(file, ProfileFile.ToJson(new EndpointProfile
+        {
+            Name = "home",
+            ServerAddr = "other.example.com:443",
+            Psk = "psk-other-0123456789",
+        }));
+
+        var error = vm.ImportProfileFrom(file);
+
+        Assert.Null(error);
+        Assert.Equal(3, vm.Endpoints.Count);
+        Assert.Equal("home 2", vm.SelectedEndpoint!.Name);
+        Assert.Equal("other.example.com:443", vm.SelectedEndpoint.ServerAddr);
+    }
+
+    [Fact]
+    public void ImportProfileFile_RejectsMalformedFile()
+    {
+        var vm = Create(TwoEndpoints);
+        var file = Path.Combine(_dir, "bad.aether");
+        File.WriteAllText(file, """{"aetherlink_profile":9}""");
+
+        var error = vm.ImportProfileFrom(file);
+
+        Assert.NotNull(error);
+        Assert.Contains("unsupported profile version 9", error);
+        Assert.Equal(2, vm.Endpoints.Count);
+    }
+
+    [Fact]
+    public void ExportProfileFile_WritesTheSelectedProfile()
+    {
+        var vm = Create(TwoEndpoints);
+        var file = Path.Combine(_dir, "export.aether");
+
+        var error = vm.ExportProfileTo(file);
+
+        Assert.Null(error);
+        var parsed = ProfileFile.Read(file);
+        Assert.Equal("home", parsed.Name);
+        Assert.Equal("home.example.com:443", parsed.ServerAddr);
+        Assert.Equal("psk-home-0123456789", parsed.Psk);
+    }
+
+    [Fact]
+    public void ExportProfileFile_WithoutSelectionFails()
+    {
+        var vm = Create();
+        var file = Path.Combine(_dir, "none.aether");
+
+        var error = vm.ExportProfileTo(file);
+
+        Assert.Equal("select a profile to export", error);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public void SaveConfig_DropsFullyEmptyRules()
+    {
+        var vm = Create(TwoEndpoints);
+        vm.AddRuleCommand.Execute(null);
+
+        vm.SaveConfig();
+
+        Assert.Single(vm.Rules);
+        Assert.Empty(ConfigService.Load(_path).Routing.Rules);
+    }
+
+    [Fact]
     public void Shutdown_PersistsProfileEdits()
     {
         var vm = Create();

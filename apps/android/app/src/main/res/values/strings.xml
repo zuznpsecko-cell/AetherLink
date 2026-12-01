@@ -39,6 +39,21 @@
     <string name="problem_psk_too_short">PSK короче 16 байт — возьмите ключ с сервера</string>
     <string name="problem_ca_invalid">CA должен быть PEM (BEGIN CERTIFICATE)</string>
 
+    <string name="profile_import">Импорт из файла</string>
+    <string name="profile_export">Экспорт в файл</string>
+    <string name="profile_exported">Профиль сохранён</string>
+    <string name="profile_imported">Профиль загружен</string>
+    <string name="profile_import_title">Импорт профиля</string>
+    <string name="profile_import_replace">Заменить текущие настройки подключения данными из файла? Выбранные приложения не изменятся.</string>
+    <string name="profile_import_confirm">Заменить</string>
+    <string name="profile_import_connected">Сначала отключите туннель</string>
+    <string name="profile_read_failed">Не удалось прочитать файл</string>
+    <string name="profile_write_failed">Не удалось записать файл</string>
+    <string name="profile_invalid">Некорректный файл профиля: %1$s</string>
+    <string name="profile_problem_not_json">это не JSON</string>
+    <string name="profile_problem_version">неподдерживаемая версия (нужна 1)</string>
+    <string name="profile_problem_profile">нет объекта profile</string>
+
     <string name="consent_denied">Без разрешения на VPN подключиться нельзя</string>
 
     <string name="channel_name">VPN</string>

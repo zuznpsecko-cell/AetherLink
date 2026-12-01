@@ -28,6 +28,15 @@ class ConfigCodecTest {
     }
 
     @Test
+    fun bracketedIpv6KeepsItsPortAndGetsTheDefaultOneWhenMissing() {
+        assertEquals("[2001:db8::1]:443", ConfigCodec.normalizeServer("[2001:db8::1]"))
+        assertEquals("[2001:db8::1]:8443", ConfigCodec.normalizeServer(" [2001:db8::1]:8443 "))
+        assertNull(ConfigCodec.normalizeServer("[2001:db8::1]:70000"))
+        // The core (and URI syntax) require brackets around an IPv6 literal.
+        assertNull(ConfigCodec.normalizeServer("2001:db8::1"))
+    }
+
+    @Test
     fun validationNamesEveryProblem() {
         assertEquals(
             listOf(SettingsProblem.SERVER_MISSING, SettingsProblem.PSK_MISSING),

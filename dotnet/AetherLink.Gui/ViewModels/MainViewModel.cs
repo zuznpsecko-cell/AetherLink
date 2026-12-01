@@ -447,6 +447,75 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    /// <summary>
+    /// Writes the selected profile as a portable JSON file. Returns a
+    /// user-facing error, or null on success. The PSK goes into the file
+    /// only; it is never logged.
+    /// </summary>
+    public string? ExportProfileTo(string path)
+    {
+        var profile = SelectedEndpoint;
+        if (profile is null)
+        {
+            return "select a profile to export";
+        }
+
+        var error = Services.EndpointRules.Validate(profile, _book.Items);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        try
+        {
+            Services.ProfileFile.Write(path, profile);
+            Services.GuiLog.Info($"profile exported: '{profile.Name.Trim()}'");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return $"export failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Adds a profile read from a portable JSON file and selects it. When the
+    /// tunnel is up this reconnects it, like picking the profile by hand.
+    /// Returns a user-facing error, or null on success.
+    /// </summary>
+    public string? ImportProfileFrom(string path)
+    {
+        if (_busy || _teardownInFlight != 0)
+        {
+            return "wait for the tunnel operation to finish";
+        }
+
+        try
+        {
+            var data = Services.ProfileFile.Read(path);
+            var imported = _book.Import(new Models.EndpointProfile
+            {
+                Name = data.Name,
+                ServerAddr = data.ServerAddr,
+                OuterSni = data.OuterSni,
+                Psk = data.Psk,
+            });
+            SelectedEndpoint = imported;
+            SaveConfig();
+            RaiseBookChanged();
+            Services.GuiLog.Info($"profile imported: '{imported.Name.Trim()}'");
+            return null;
+        }
+        catch (Services.ProfileFileException ex)
+        {
+            return $"import failed: {ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            return $"import failed: {ex.Message}";
+        }
+    }
+
     [RelayCommand]
     private void AddEndpoint()
     {
@@ -661,7 +730,13 @@ public partial class MainViewModel : ViewModelBase
             _config.Client.ActiveEndpoint = SelectedEndpoint?.Name ?? "";
             _config.FullTunnel.Enabled = FullTunnel;
             _config.FullTunnel.DnsMode = DnsMode;
-            _config.Routing.Rules = Rules.ToList();
+            // An empty row is what "Add rule" starts with. Persisting it makes
+            // the core reject the whole config ("rule missing name"), so keep
+            // it in the editor only until the user fills it in.
+            _config.Routing.Rules = Rules
+                .Where(r => !(string.IsNullOrWhiteSpace(r.Name)
+                              && string.IsNullOrWhiteSpace(r.WhenValue)))
+                .ToList();
             Services.ConfigService.Save(ConfigPath, _config);
         }
         catch (Exception ex)

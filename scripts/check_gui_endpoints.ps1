@@ -23,6 +23,7 @@ $guiCsproj = "$gui/AetherLink.Gui.csproj"
 $configService = "$gui/Services/ConfigService.cs"
 $mainVm = "$gui/ViewModels/MainViewModel.cs"
 $window = "$gui/Views/MainWindow.axaml"
+$profileFile = "$gui/Services/ProfileFile.cs"
 $example = "$root/configs/client.example.yaml"
 $testsCsproj = "$root/dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj"
 
@@ -50,6 +51,9 @@ foreach ($cmd in @("AddEndpointCommand", "DuplicateEndpointCommand", "DeleteEndp
     Check "ui has $cmd" (Has-Text $window $cmd)
 }
 Check "ui shows endpoint address" (Has-Text $window "SelectedEndpoint.ServerAddr")
+Check "ui exports a portable profile" (Has-Text $window "OnExportProfile")
+Check "ui imports a portable profile" (Has-Text $window "OnImportProfile")
+Check "gui has profile file codec" (Test-Path -LiteralPath $profileFile)
 
 # --- thin host / no skeletons ---
 $sources = @(Get-ChildItem $gui -Recurse -Filter *.cs |

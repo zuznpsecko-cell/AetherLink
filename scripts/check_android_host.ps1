@@ -36,6 +36,7 @@ $files = @(
     "CoreApi.kt",
     "ConfigStore.kt",
     "ConfigCodec.kt",
+    "ProfileFile.kt",
     "ServiceState.kt",
     "VpnBuilderSpec.kt",
     "ConnectFlow.kt",

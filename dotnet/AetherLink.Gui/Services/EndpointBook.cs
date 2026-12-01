@@ -34,6 +34,20 @@ public sealed class EndpointBook
         return copy;
     }
 
+    /// <summary>
+    /// Adds a profile from a file, keeping the name unique so an import never
+    /// overwrites a profile the user already has.
+    /// </summary>
+    public EndpointProfile Import(EndpointProfile source)
+    {
+        var profile = source.Copy();
+        var baseName = string.IsNullOrWhiteSpace(source.Name) ? "imported" : source.Name.Trim();
+        profile.Name = UniqueName(baseName);
+        Items.Add(profile);
+        Active = profile;
+        return profile;
+    }
+
     public bool Remove(EndpointProfile endpoint)
     {
         if (!CanRemove)

@@ -1,6 +1,6 @@
 # Windows GUI: endpoint profiles
 
-Статус: **Phase 1–3 закрыты** (код, тесты, гейты); `dotnet test` GUI (49 тестов)
+Статус: **Phase 1–3 закрыты** (код, тесты, гейты); `dotnet test` GUI (108 тестов)
 и `check_gui_endpoints.ps1` блокируют PR в CI (DEC-023). Phase 4 — ручная приёмка
 на живых серверах (требует admin и реальные PSK) — **не выполнена**. План и матрица приёмки:
 [`PLAN_ENDPOINTS_WINDOWS.md`](../PLAN_ENDPOINTS_WINDOWS.md).
@@ -62,6 +62,11 @@ powershell -NoProfile -File scripts/check_thin_hosts.ps1
   профиль удалить нельзя: кнопка disabled, `Connect` без профиля невозможен.
 - Поля справа (`Name`, `Server address`, `Outer SNI`, `PSK`) правят выбранный
   профиль; PSK вводится под `PasswordChar="*"`.
+- **Export profile…** — сохраняет выбранный профиль в файл `.aether` (JSON)
+  для импорта на Android, чтобы не вводить PSK вручную.
+- **Import profile…** — добавляет профиль из такого файла под уникальным
+  именем (`home` → `home 2`) и выбирает его; существующие профили не
+  перезаписываются. Формат: [`PROFILE_FILE.md`](PROFILE_FILE.md).
 - **Connect** всегда использует выбранный профиль. Перед `Up` конфиг
   сохраняется, и выбранный профиль зеркалится в legacy-поля.
 

@@ -7,7 +7,7 @@
 |---|---|
 | Ядро для Android (Phase 1: план интерфейса, split, `connect_protected`, `AndroidTun`, cleanup, inline CA) | ✅ готово, тесты на хосте (журнал ниже) |
 | FFI/JNI (`crates/aetherlink-ffi/src/android_api.rs`, `jni.rs`) | ✅ 9 JNI-функций: `clientCreate/Plan/Connect/AttachTun/Status/Disconnect/Free`, `lastError`, `forceCleanup`; `clientConnect` защищает сокет через `AetherCore.protectFd` → `VpnService.protect`; panic-safe, отложенный `clientFree` (DEC-024) |
-| Kotlin-хост (`apps/android`) | ✅ 13 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, L1-тесты Robolectric |
+| Kotlin-хост (`apps/android`) | ✅ 14 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, `ProfileFile`, L1-тесты Robolectric |
 | CI | ✅ job `android`: clippy под Android, `.so` для 3 ABI, Kotlin L1, APK-артефакт `android-debug` |
 | Сквозной туннель на устройстве | ⏳ не проверен (L2: нужен телефон/эмулятор и сервер) |
 
@@ -107,6 +107,16 @@ UTF-8 форма отвергает до подключения («PSK коро�
 CA (`ca-cert.pem`); системное хранилище Android клиенту недоступно, поэтому
 `client.tls.ca_pem` добавляется к системным и webpki-корням. Проверка
 сертификата не отключается: сертификат от другого CA по-прежнему отвергается.
+
+### Импорт и экспорт профиля
+
+Кнопки «Импорт из файла» / «Экспорт в файл» используют системный SAF
+(`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), поэтому разрешения на
+доступ к хранилищу не нужны. Формат общий с десктопным GUI:
+[`PROFILE_FILE.md`](PROFILE_FILE.md). Импорт заменяет сервер, SNI, PSK и —
+если ключ `ca_pem` присутствует — CA; выбранные приложения остаются. Если
+поля уже заполнены, сначала показывается подтверждение. Пока туннель
+подключён, импорт недоступен; экспорт доступен всегда.
 
 ## Split tunneling
 
