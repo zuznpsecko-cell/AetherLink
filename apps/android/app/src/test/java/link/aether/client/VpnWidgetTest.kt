@@ -4,7 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.widget.TextView
+import android.widget.ImageButton
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,8 +19,8 @@ import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowVpnService
 
 /**
- * P5: the home-screen widget — the RemoteViews it renders (active profile,
- * state, button) and what the toggle broadcast does in each situation.
+ * P5: the home-screen widget — the RemoteViews it renders (one power button
+ * for the current state) and what the toggle broadcast does in each situation.
  * ShadowVpnService.prepare returns a non-null Intent by default, so consent
  * is granted explicitly with setPrepareResult(null) in the tests that need it.
  */
@@ -59,8 +59,7 @@ class VpnWidgetTest {
     }
 
     @Test
-    fun renderShowsTheActiveProfileAndTheCurrentState() {
-        seedValidSettings()
+    fun renderShowsTheButtonForAConnectedTunnel() {
         val shadow = shadowOf(appWidgetManager)
         val widgetId = shadow.createWidget(VpnWidgetProvider::class.java, R.layout.vpn_widget)
 
@@ -68,17 +67,14 @@ class VpnWidgetTest {
         VpnWidgetRenderer.render(context)
 
         val view = shadow.getViewFor(widgetId)
-        assertEquals("home", view.findViewById<TextView>(R.id.widget_profile).text.toString())
         assertEquals(
-            "Подключено · vpn.example.com · все приложения",
-            view.findViewById<TextView>(R.id.widget_status).text.toString(),
+            "Отключить",
+            view.findViewById<ImageButton>(R.id.widget_toggle).contentDescription.toString(),
         )
-        assertEquals("Отключить", view.findViewById<TextView>(R.id.widget_toggle).text.toString())
     }
 
     @Test
-    fun renderWhileDownSaysConnectAndNamesTheProfile() {
-        seedValidSettings()
+    fun renderShowsTheButtonForADownTunnel() {
         val shadow = shadowOf(appWidgetManager)
         val widgetId = shadow.createWidget(VpnWidgetProvider::class.java, R.layout.vpn_widget)
 
@@ -86,9 +82,10 @@ class VpnWidgetTest {
         VpnWidgetRenderer.render(context)
 
         val view = shadow.getViewFor(widgetId)
-        assertEquals("home", view.findViewById<TextView>(R.id.widget_profile).text.toString())
-        assertEquals("Отключено", view.findViewById<TextView>(R.id.widget_status).text.toString())
-        assertEquals("Подключить", view.findViewById<TextView>(R.id.widget_toggle).text.toString())
+        assertEquals(
+            "Подключить",
+            view.findViewById<ImageButton>(R.id.widget_toggle).contentDescription.toString(),
+        )
     }
 
     @Test
