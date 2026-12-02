@@ -199,6 +199,20 @@ pub fn parse_ipconfig(output: &str) -> (Vec<String>, HashMap<String, String>) {
     (dns, ifaces)
 }
 
+/// Adapter name owning `iface_ip`, from an already-read `ipconfig` text.
+///
+/// The single-pass snapshot parses one `ipconfig /all` for both DNS and the
+/// default interface name; this is the pure lookup over that text.
+#[must_use]
+pub fn iface_name_in(ipconfig: &str, iface_ip: Ipv4Addr) -> Option<String> {
+    let (_, ifaces) = parse_ipconfig(ipconfig);
+    let want = iface_ip.to_string();
+    ifaces
+        .into_iter()
+        .find(|(_, ip)| *ip == want)
+        .map(|(name, _)| name)
+}
+
 /// Prefix length → dotted mask (`24` → `255.255.255.0`).
 pub fn prefix_to_mask(prefix: u8) -> Result<String> {
     if prefix > 32 {

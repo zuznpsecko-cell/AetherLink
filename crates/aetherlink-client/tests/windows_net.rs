@@ -4,10 +4,12 @@
 //! builders for `route`/`netsh`. One live read-only test (cfg-gated)
 //! proves parsing against the real machine without privileges.
 
+use std::net::Ipv4Addr;
+
 use aetherlink_client::platform::windows::{
-    dns_add_args, dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, parse_ipconfig,
-    parse_route_print, prefix_to_mask, route_add_args, route_add_if_args, route_delete_args,
-    route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
+    dns_add_args, dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, iface_name_in,
+    parse_ipconfig, parse_route_print, prefix_to_mask, route_add_args, route_add_if_args,
+    route_delete_args, route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
 };
 
 const ROUTE_PRINT: &str = "\
@@ -86,6 +88,28 @@ fn parse_localized_ipconfig_by_technical_tokens() {
     assert_eq!(
         ifaces.get("Ethernet0").map(String::as_str),
         Some("192.168.31.95")
+    );
+}
+
+#[test]
+fn iface_name_in_finds_adapter_by_ip() {
+    // Given: English and Russian `ipconfig /all` fixtures
+    let ip: Ipv4Addr = "192.168.31.95".parse().expect("ip");
+    // Then: the adapter name comes from the same text, in both locales.
+    assert_eq!(
+        iface_name_in(IPCONFIG, ip).as_deref(),
+        Some("Ethernet0"),
+        "English fixture"
+    );
+    assert_eq!(
+        iface_name_in(IPCONFIG_RU, ip).as_deref(),
+        Some("Ethernet0"),
+        "Russian fixture"
+    );
+    // And an address no adapter owns is not guessed.
+    assert_eq!(
+        iface_name_in(IPCONFIG, "10.0.0.1".parse().expect("ip")),
+        None
     );
 }
 
@@ -358,6 +382,30 @@ fn live_snapshot_reads_this_machine() {
     let table = aetherlink_client::platform::windows::read_route_table().expect("live route print");
     assert!(table.default_gateway().is_some());
     assert!(table.default_iface_ip().is_some());
+}
+
+#[test]
+#[cfg(windows)]
+fn live_snapshot_single_pass_matches_legacy() {
+    use aetherlink_client::platform::windows::{read_dns, read_ipconfig_text, read_route_table};
+    use aetherlink_client::platform::{Platform, RealPlatform};
+
+    // Given: a real Windows machine, read-only (no privileges)
+    let mut plat = RealPlatform::new();
+    // When: a single-pass snapshot runs
+    let snap = plat.snapshot().expect("live snapshot");
+    // Then: its DNS equals the legacy lookup...
+    let legacy_dns = read_dns().expect("legacy dns");
+    assert_eq!(snap.dns_servers, legacy_dns);
+    // ...and the captured adapter name equals an independent route→ipconfig
+    // lookup, so sharing one text lost nothing.
+    let table = read_route_table().expect("live route print");
+    let ip = table.default_iface_ip().expect("default iface ip");
+    let text = read_ipconfig_text().expect("live ipconfig");
+    assert_eq!(
+        plat.captured_iface().as_deref(),
+        iface_name_in(&text, ip).as_deref()
+    );
 }
 
 #[test]

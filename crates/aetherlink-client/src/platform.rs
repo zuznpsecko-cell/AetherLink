@@ -305,15 +305,13 @@ fn delete_route_if_present(args: &[String], dest: &str, gateway: &str) -> Result
     }
 }
 
-/// Resolve the local interface name owning `iface_ip` via ipconfig.
+/// Resolve the local interface name owning `iface_ip` via a fresh ipconfig.
+///
+/// Used by the `default_iface()` fallback (no snapshot yet); `snapshot`
+/// itself reuses the single `ipconfig` text it already read.
 fn iface_name_for(iface_ip: Ipv4Addr) -> Result<String> {
     let out = windows::read_ipconfig_text()?;
-    let (_, ifaces) = windows::parse_ipconfig(&out);
-    let want = iface_ip.to_string();
-    ifaces
-        .into_iter()
-        .find(|(_, ip)| *ip == want)
-        .map(|(name, _)| name)
+    windows::iface_name_in(&out, iface_ip)
         .ok_or_else(|| ClientError::PlatformError("interface name not found".to_string()))
 }
 
@@ -323,11 +321,7 @@ impl RealPlatform {
         if let Some(name) = self.default_iface.clone() {
             return Ok(name);
         }
-        let table = windows::read_route_table()?;
-        let ip = table
-            .default_iface_ip()
-            .ok_or_else(|| ClientError::PlatformError("no default route".to_string()))?;
-        iface_name_for(ip)
+        Self::capture_default_iface()
     }
 
     /// Physical default interface name right now (pre-mutation calls only).
@@ -397,11 +391,18 @@ impl Platform for RealPlatform {
     }
 
     fn snapshot(&mut self) -> Result<Snapshot> {
+        // Single pass: one `route print` + one `ipconfig /all` feed both the
+        // route table and the adapter name/DNS (previously 8 child processes).
         let table = windows::read_route_table()?;
-        let dns = windows::read_dns()?;
+        let ipconfig = windows::read_ipconfig_text()?;
+        let (dns, _) = windows::parse_ipconfig(&ipconfig);
         // Capture the physical default interface BEFORE any mutation moves
         // the default route into TUN (post-switch lookup finds no iface).
-        let iface = Self::capture_default_iface()?;
+        let iface_ip = table
+            .default_iface_ip()
+            .ok_or_else(|| ClientError::PlatformError("no default route".to_string()))?;
+        let iface = windows::iface_name_in(&ipconfig, iface_ip)
+            .ok_or_else(|| ClientError::PlatformError("interface name not found".to_string()))?;
         aetherlink_netstack::debug_log(&format!("snapshot: default_iface={iface} dns={dns:?}"));
         self.default_iface = Some(iface);
         let snapshot = Snapshot {
