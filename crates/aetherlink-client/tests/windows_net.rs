@@ -5,7 +5,7 @@
 //! proves parsing against the real machine without privileges.
 
 use aetherlink_client::platform::windows::{
-    dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, parse_ipconfig,
+    dns_add_args, dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, parse_ipconfig,
     parse_route_print, prefix_to_mask, route_add_args, route_add_if_args, route_delete_args,
     route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
 };
@@ -158,6 +158,26 @@ fn dns_arg_builders() {
             "Ethernet0".to_string(),
             "static".to_string(),
             "10.255.0.1".to_string(),
+            "validate=no".to_string(),
+        ],
+    );
+}
+
+#[test]
+fn dns_add_arg_builder() {
+    // Given: a secondary resolver
+    // When/Then: `add ... index=N validate=no` keeps the flag and the index.
+    assert_eq!(
+        dns_add_args("Ethernet 3", "192.168.31.1", 2),
+        vec![
+            "interface".to_string(),
+            "ip".to_string(),
+            "add".to_string(),
+            "dnsservers".to_string(),
+            "Ethernet 3".to_string(),
+            "192.168.31.1".to_string(),
+            "index=2".to_string(),
+            "validate=no".to_string(),
         ],
     );
 }

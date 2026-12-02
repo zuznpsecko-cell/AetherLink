@@ -288,6 +288,10 @@ pub fn route_delete_args(dest_cidr: &str, gateway: &str) -> Result<Vec<String>> 
 }
 
 /// Arg vector for `netsh interface ip set dnsservers <iface> static <dns>`.
+///
+/// `validate=no` skips netsh's reachability probe: while forcing the virtual
+/// resolver (`10.255.0.1`) nothing answers it yet, and the probe only added
+/// latency (and a failure) before the TUN was ready.
 #[must_use]
 pub fn dns_set_args(iface: &str, dns: &str) -> Vec<String> {
     vec![
@@ -298,6 +302,23 @@ pub fn dns_set_args(iface: &str, dns: &str) -> Vec<String> {
         iface.to_string(),
         "static".to_string(),
         dns.to_string(),
+        "validate=no".to_string(),
+    ]
+}
+
+/// Arg vector for adding a secondary resolver:
+/// `netsh interface ip add dnsservers <iface> <dns> index=<n> validate=no`.
+#[must_use]
+pub fn dns_add_args(iface: &str, dns: &str, index: usize) -> Vec<String> {
+    vec![
+        "interface".to_string(),
+        "ip".to_string(),
+        "add".to_string(),
+        "dnsservers".to_string(),
+        iface.to_string(),
+        dns.to_string(),
+        format!("index={index}"),
+        "validate=no".to_string(),
     ]
 }
 

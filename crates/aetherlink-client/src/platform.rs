@@ -710,14 +710,14 @@ impl RealPlatform {
         let mut issues: Vec<String> = Vec::new();
         {
             for (i, server) in servers.iter().enumerate() {
-                // `set ... static <dns>` for the primary,
-                // `add ... <dns> index=N` for the rest.
-                let mut args = windows::dns_set_args(iface, server);
-                if i > 0 {
-                    args[2] = "add".to_string();
-                    args.remove(5);
-                    args.push(format!("index={}", i + 1));
-                }
+                // `set ... static <dns>` for the primary, `add ... index=N`
+                // for the rest. Both pass `validate=no`; an explicit builder
+                // keeps the flag from being lost to index mutations.
+                let args = if i == 0 {
+                    windows::dns_set_args(iface, server)
+                } else {
+                    windows::dns_add_args(iface, server, i + 1)
+                };
                 match run("netsh", &args) {
                     Ok(_) => aetherlink_netstack::debug_log(&format!("restore_dns: {server} ok")),
                     Err(e) => {
