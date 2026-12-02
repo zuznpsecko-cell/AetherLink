@@ -144,6 +144,7 @@ aether_client_down(handle) -> error
 aether_client_status(handle, out_json)
 aether_client_force_cleanup()  // idempotent, после краша
 aether_client_free(handle)     // во время другого вызова — отложенный, см. DEC-024
+aether_adapter_remove(name)    // удалить Wintun-адаптер (uninstall; идемпотентно)
 
 // routing rules
 aether_client_rules_list / set / reload

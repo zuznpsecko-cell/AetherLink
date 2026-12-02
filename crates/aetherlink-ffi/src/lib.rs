@@ -530,6 +530,43 @@ pub extern "C" fn aether_client_force_cleanup() -> c_int {
     )
 }
 
+/// Remove the installed Wintun adapter by name (`remove-adapter`).
+///
+/// Used by uninstall before the binaries are deleted; idempotent, so an
+/// adapter that is already gone is success. Never changes `up_full`.
+///
+/// # Safety
+///
+/// `name` must be null or a valid NUL-terminated UTF-8 C string; ownership is
+/// not taken.
+#[no_mangle]
+pub unsafe extern "C" fn aether_adapter_remove(name: *const c_char) -> c_int {
+    ffi_guard(
+        "aether_adapter_remove",
+        AetherError::InternalError as c_int,
+        || {
+            let name = match unsafe { c_str_arg(name, "name") } {
+                Ok(s) => s,
+                Err(e) => {
+                    set_last_error(&e);
+                    return AetherError::InvalidArgument as c_int;
+                }
+            };
+            if name.trim().is_empty() {
+                set_last_error("name is empty");
+                return AetherError::InvalidArgument as c_int;
+            }
+            match aetherlink_netstack::tun::remove_adapter(name) {
+                Ok(()) => AetherError::Success as c_int,
+                Err(e) => {
+                    set_last_error(&format!("Adapter remove failed: {e}"));
+                    AetherError::InternalError as c_int
+                }
+            }
+        },
+    )
+}
+
 /// # Safety
 ///
 /// `out_json` must point to a writable buffer of at least `out_len`

@@ -9,9 +9,9 @@ use std::ffi::{CStr, CString};
 use std::sync::Mutex;
 
 use aetherlink_ffi::{
-    aether_client_android_set_tun_fd, aether_client_create, aether_client_rules_list,
-    aether_client_rules_reload, aether_client_rules_set, aether_client_set_split_config,
-    aether_set_log_callback, AetherError,
+    aether_adapter_remove, aether_client_android_set_tun_fd, aether_client_create,
+    aether_client_rules_list, aether_client_rules_reload, aether_client_rules_set,
+    aether_client_set_split_config, aether_last_error, aether_set_log_callback, AetherError,
 };
 
 fn c(s: &str) -> CString {
@@ -159,4 +159,37 @@ fn split_config_validation() {
         unsafe { aether_client_set_split_config(h, good.as_ptr()) },
         AetherError::Success as i32
     );
+}
+
+#[test]
+fn adapter_remove_validates_and_is_idempotent() {
+    // Given: a thin host calling remove-adapter during uninstall
+    // Then: null / empty names are argument errors, never a crash.
+    assert_eq!(
+        unsafe { aether_adapter_remove(std::ptr::null()) },
+        AetherError::InvalidArgument as i32
+    );
+    let empty = c("");
+    assert_eq!(
+        unsafe { aether_adapter_remove(empty.as_ptr()) },
+        AetherError::InvalidArgument as i32
+    );
+
+    // When: removing an adapter that does not exist
+    let name = c("aether0-ffi-contract-absent");
+    let first = unsafe { aether_adapter_remove(name.as_ptr()) };
+    // Then: on a machine without the driver/dll staged (source checkout) the
+    // call cannot run at all — skip the idempotency half rather than pretend.
+    if first != AetherError::Success as i32 {
+        let err = unsafe { CStr::from_ptr(aether_last_error()) }.to_string_lossy();
+        assert!(
+            err.contains("wintun.dll"),
+            "unexpected remove failure: {err}"
+        );
+        eprintln!("skipped: wintun.dll not available ({err})");
+        return;
+    }
+    // Absent adapter is success, and repeating it stays success.
+    assert_eq!(unsafe { aether_adapter_remove(name.as_ptr()) }, first);
+    eprintln!("live: absent adapter removal returned 0 twice");
 }

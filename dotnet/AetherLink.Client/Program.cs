@@ -35,6 +35,10 @@ internal static partial class Native
     [LibraryImport(Lib)]
     internal static partial int aether_client_free(nuint handle);
 
+    /// <summary>Remove the AetherLink Wintun adapter (idempotent).</summary>
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int aether_adapter_remove(string name);
+
     // The core returns a pointer into its thread-local error buffer: valid
     // until the next FFI call on this thread, owned by the core — copy the
     // text, never free the pointer. (Marshalling it as `string` would make
@@ -183,6 +187,17 @@ internal static class Program
                     Console.WriteLine(client.Status());
                     return 0;
                 }
+            case "remove-adapter":
+                // Idempotent: removes the Wintun adapter a crashed host left
+                // behind. An adapter that is already gone is success.
+                if (Native.aether_adapter_remove("aether0") != 0)
+                {
+                    Console.Error.WriteLine($"remove-adapter failed: {Native.LastError()}");
+                    return 1;
+                }
+
+                Console.WriteLine("AetherLink adapter removed (or already absent).");
+                return 0;
             default:
                 return Usage();
         }
@@ -190,7 +205,7 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("Usage: AetherLink.Client <config> <up|down|cleanup|status>");
+        Console.Error.WriteLine("Usage: AetherLink.Client <config> <up|down|cleanup|status|remove-adapter>");
         return 2;
     }
 }
