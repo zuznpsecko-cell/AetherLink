@@ -178,6 +178,27 @@ fn open_validates_before_touching_driver() {
 }
 
 #[test]
+fn backoff_starts_short_and_keeps_total_budget() {
+    use aetherlink_netstack::tun::{bringup_backoff, BRINGUP_ATTEMPTS};
+    // Given: the retry schedule for a newborn Wintun adapter
+    // Then: the first retry is quick — the OS usually registers it in ms.
+    assert!(bringup_backoff(0) <= std::time::Duration::from_millis(50));
+    // ...it grows monotonically so a slow registration is still waited out...
+    for attempt in 1..BRINGUP_ATTEMPTS - 1 {
+        assert!(
+            bringup_backoff(attempt) >= bringup_backoff(attempt - 1),
+            "backoff must not shrink at attempt {attempt}"
+        );
+    }
+    // ...and the nine gaps still cover the old 10 × 500 ms (5 s) budget.
+    let total: std::time::Duration = (0..BRINGUP_ATTEMPTS - 1).map(bringup_backoff).sum();
+    assert!(
+        total >= std::time::Duration::from_secs(5),
+        "total {total:?}"
+    );
+}
+
+#[test]
 fn bring_up_without_privilege_fails_cleanly() {
     // Given: fresh manager, no privileges
     let mut m = NetstackManager::bring_down_state();

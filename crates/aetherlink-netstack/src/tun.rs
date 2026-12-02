@@ -11,6 +11,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::{NetstackError, Result};
 
+/// Attempts for each step of a Wintun bring-up (friendly-name sync, `netsh`
+/// enable/metric/address). The OS registers a newborn adapter asynchronously,
+/// so the first attempts may fail; ten attempts with [`bringup_backoff`]
+/// cover the same 5.55 s budget as the old fixed 10 × 500 ms, but the common
+/// newborn-adapter case succeeds in tens of milliseconds.
+pub const BRINGUP_ATTEMPTS: u32 = 10;
+
+/// Delay before the next bring-up attempt: `50, 100, 200, 400, 800, 1000…` ms.
+///
+/// Only the gaps between attempts are returned (attempt `0` is the first
+/// retry); callers must not sleep after the last attempt. The nine gaps sum to
+/// 5.55 s, no less than the previous fixed 500 ms schedule.
+#[must_use]
+pub fn bringup_backoff(attempt: u32) -> std::time::Duration {
+    const SCHEDULE_MS: [u64; 9] = [50, 100, 200, 400, 800, 1000, 1000, 1000, 1000];
+    let ms = SCHEDULE_MS
+        .get(attempt as usize)
+        .copied()
+        .unwrap_or_else(|| SCHEDULE_MS[SCHEDULE_MS.len() - 1]);
+    std::time::Duration::from_millis(ms)
+}
+
 /// One routing table entry worth snapshotting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
@@ -281,7 +303,7 @@ impl TunInterface {
         let mut named = false;
         let mut rename_retries = 0u32;
         let rename_started = std::time::Instant::now();
-        for attempt in 0..10 {
+        for attempt in 0..BRINGUP_ATTEMPTS {
             match adapter.get_name() {
                 Ok(current) if current == config.name => {
                     crate::debug_log(&format!(
@@ -312,7 +334,10 @@ impl TunInterface {
                     last_err = format!("get_name: {e}");
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            // Sleep only before the next attempt, never after the last.
+            if attempt + 1 < BRINGUP_ATTEMPTS {
+                std::thread::sleep(bringup_backoff(attempt));
+            }
         }
         if !named {
             return Err(NetstackError::TunError(format!(

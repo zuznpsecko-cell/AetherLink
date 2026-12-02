@@ -14,8 +14,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use aetherlink_netstack::tun::{previous_gateway, RestoreOp};
-use aetherlink_netstack::tun::{rollback_plan, Route, Snapshot};
+use aetherlink_netstack::tun::{bringup_backoff, previous_gateway, RestoreOp};
+use aetherlink_netstack::tun::{rollback_plan, Route, Snapshot, BRINGUP_ATTEMPTS};
 
 use crate::{ClientError, Result};
 
@@ -449,7 +449,7 @@ impl Platform for RealPlatform {
             let mut retries = 0u32;
             let mut last_err = ClientError::PlatformError("tun bring-up: no attempts".to_string());
             let mut done = false;
-            for _ in 0..10 {
+            for attempt in 0..BRINGUP_ATTEMPTS {
                 match run("netsh", args).map(|_| ()) {
                     Ok(()) => {
                         done = true;
@@ -458,7 +458,10 @@ impl Platform for RealPlatform {
                     Err(e) => {
                         retries += 1;
                         last_err = e;
-                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        // Short growing backoff; no sleep after the last try.
+                        if attempt + 1 < BRINGUP_ATTEMPTS {
+                            std::thread::sleep(bringup_backoff(attempt));
+                        }
                     }
                 }
             }
