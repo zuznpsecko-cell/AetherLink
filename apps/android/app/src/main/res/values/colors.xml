@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon background (Android 8.0+). The foreground badge is the
+     product icon centered inside the 72dp safe zone; see sync_icons.ps1. -->
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>

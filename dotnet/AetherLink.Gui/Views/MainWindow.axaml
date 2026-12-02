@@ -7,6 +7,7 @@
         mc:Ignorable="d" d:DesignWidth="640" d:DesignHeight="520"
         x:Class="AetherLink.Gui.Views.MainWindow"
         x:DataType="vm:MainViewModel"
+        Icon="/Assets/aetherlink.ico"
         Title="AetherLink" Width="640" Height="520">
 
     <Design.DataContext>

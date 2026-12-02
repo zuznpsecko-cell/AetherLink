@@ -11,6 +11,8 @@
          dotnet publish -c Release -r linux-x64 (self-contained) -->
     <SelfContained>true</SelfContained>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <!-- Product icon (repo root). Ignored by the compiler for linux-x64. -->
+    <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
   </PropertyGroup>
 
 </Project>
