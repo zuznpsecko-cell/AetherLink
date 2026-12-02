@@ -32,6 +32,21 @@ pub fn debug_log(line: &str) {
     }
 }
 
+/// Emit a single `timing: <step> <ms>ms` line for one bring-up step.
+///
+/// Only the step name and milliseconds go out: command arguments can carry
+/// addresses, but this helper stays minimal so a timing line never grows into
+/// a leak. No-op without `AETHERLINK_DEBUG`, like [`debug_log`].
+pub fn timing(step: &str, started: Instant) {
+    if debug_enabled() {
+        eprintln!(
+            "[aetherlink-debug +{}ms] timing: {step} {}ms",
+            elapsed_ms(),
+            started.elapsed().as_millis()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +55,14 @@ mod tests {
     fn disabled_by_default() {
         // Given: test env never sets the flag (parallel tests share env)
         // Then: helper is inert. (Enabled-path is live-verified, not CI.)
+        assert!(!debug_enabled());
+    }
+
+    #[test]
+    fn timing_is_inert_without_debug() {
+        // Given: debug is off; When: a step finishes; Then: nothing is emitted
+        // and no state is changed. The enabled line is checked live (P1 L3).
+        timing("step", Instant::now());
         assert!(!debug_enabled());
     }
 }

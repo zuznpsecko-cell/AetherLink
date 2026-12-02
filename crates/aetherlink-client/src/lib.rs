@@ -219,6 +219,7 @@ impl Client {
         if self.up {
             return Ok(());
         }
+        let started = std::time::Instant::now();
         lifecycle::up(&mut self.platform, &self.config)?;
         if let Err(e) = self.attach_transport(verifier) {
             let _ = lifecycle::down(&mut self.platform);
@@ -226,6 +227,7 @@ impl Client {
             return Err(e);
         }
         self.up = true;
+        aetherlink_netstack::timing("up_full_total", started);
         Ok(())
     }
 

@@ -194,13 +194,28 @@ fn background_command(prog: &str) -> std::process::Command {
     command
 }
 
-/// Run a command, returning stdout or a named error (both streams kept short).
-fn run(prog: &str, args: &[String]) -> Result<String> {
+/// Run a background command and trace its launch/finish.
+///
+/// Every child process goes through this helper, so a debug log's `run:`
+/// lines are an exact process count for the baseline measurement (the
+/// `route`/`ipconfig` readers bypassed `run` before).
+pub(crate) fn run_output(prog: &str, args: &[String]) -> Result<std::process::Output> {
     aetherlink_netstack::debug_log(&format!("run: {prog} {}", args.join(" ")));
+    let started = std::time::Instant::now();
     let out = background_command(prog)
         .args(args)
         .output()
         .map_err(|e| ClientError::PlatformError(format!("spawn {prog}: {e}")))?;
+    aetherlink_netstack::debug_log(&format!(
+        "run-done: {prog} {}ms",
+        started.elapsed().as_millis()
+    ));
+    Ok(out)
+}
+
+/// Run a command, returning stdout or a named error (both streams kept short).
+fn run(prog: &str, args: &[String]) -> Result<String> {
+    let out = run_output(prog, args)?;
     if !out.status.success() {
         // netsh diagnostics go to stdout in the OEM page (cp866 here):
         // decode properly or the message is mojibake.
@@ -395,6 +410,7 @@ impl Platform for RealPlatform {
     }
 
     fn tun_up(&mut self, name: &str, addr: Ipv4Addr, mtu: u32) -> Result<()> {
+        let tun_started = std::time::Instant::now();
         // Open first: the session must be alive while netsh works below,
         // and the handle is stored (not dropped) so the device stays up.
         let iface = aetherlink_netstack::tun::TunInterface::open(name)
@@ -407,7 +423,14 @@ impl Platform for RealPlatform {
         let enable_args = windows::iface_admin_args(name, true)?;
         let metric_args = windows::iface_metric_args(name, windows::TUN_IFACE_METRIC)?;
         let addr_args = windows::tun_addr_args(name, &addr.to_string(), 30)?;
-        for args in [&enable_args, &metric_args, &addr_args] {
+        let steps = [
+            ("netsh_enable", &enable_args),
+            ("netsh_metric", &metric_args),
+            ("netsh_addr", &addr_args),
+        ];
+        for (step, args) in steps {
+            let step_started = std::time::Instant::now();
+            let mut retries = 0u32;
             let mut last_err = ClientError::PlatformError("tun bring-up: no attempts".to_string());
             let mut done = false;
             for _ in 0..10 {
@@ -417,11 +440,13 @@ impl Platform for RealPlatform {
                         break;
                     }
                     Err(e) => {
+                        retries += 1;
                         last_err = e;
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     }
                 }
             }
+            aetherlink_netstack::timing(&format!("{step}(retries={retries})"), step_started);
             if !done {
                 return Err(ClientError::PlatformError(format!(
                     "tun {name}: {last_err}"
@@ -430,13 +455,16 @@ impl Platform for RealPlatform {
         }
         // Best-effort clamp of Wintun's default 65535 MTU (TCP SYN-ACK MSS=1360
         // already bounds TCP segments even on policies blocking `subinterface`).
+        let mtu_started = std::time::Instant::now();
         if let Ok(mtu_args) = windows::subiface_mtu_args(name, mtu) {
             if let Err(e) = run("netsh", &mtu_args) {
                 aetherlink_netstack::debug_log(&format!("tun_up: best-effort mtu skipped: {e}"));
             }
         }
+        aetherlink_netstack::timing("netsh_mtu", mtu_started);
         self.tun = Some(Arc::new(Mutex::new(iface)));
         aetherlink_netstack::debug_log(&format!("tun_up: {name} session held"));
+        aetherlink_netstack::timing("tun_up_total", tun_started);
         Ok(())
     }
 

@@ -396,10 +396,7 @@ pub fn tun_addr_args(name: &str, ip: &str, prefix: u8) -> Result<Vec<String>> {
 
 /// Run `route print -4` and parse it (read-only, no privileges needed).
 pub fn read_route_table() -> Result<RouteTable> {
-    let out = super::background_command("route")
-        .args(["print", "-4"])
-        .output()
-        .map_err(|e| ClientError::PlatformError(format!("route print: {e}")))?;
+    let out = super::run_output("route", &["print".to_string(), "-4".to_string()])?;
     if !out.status.success() {
         return Err(ClientError::PlatformError("route print failed".to_string()));
     }
@@ -433,10 +430,7 @@ pub fn decode_cmd_output(raw: &[u8]) -> String {
 
 /// Run `ipconfig /all` and return decoded text (read-only, no privileges).
 pub fn read_ipconfig_text() -> Result<String> {
-    let out = super::background_command("ipconfig")
-        .args(["/all"])
-        .output()
-        .map_err(|e| ClientError::PlatformError(format!("ipconfig: {e}")))?;
+    let out = super::run_output("ipconfig", &["/all".to_string()])?;
     if !out.status.success() {
         return Err(ClientError::PlatformError("ipconfig failed".to_string()));
     }

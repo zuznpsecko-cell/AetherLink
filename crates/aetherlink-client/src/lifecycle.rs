@@ -9,7 +9,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use rustls::client::danger::ServerCertVerifier;
@@ -152,6 +152,7 @@ fn validate_desktop_routes(rules: &Ruleset, snap: &Snapshot) -> Result<()> {
 /// without cleanup): run `down`/`force_cleanup` first, never stack tunnels.
 pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    let up_started = Instant::now();
     let (host, _port) = config
         .server_addr
         .rsplit_once(':')
@@ -163,6 +164,7 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         ));
     }
     // 1. Resolve once, pre-tunnel (a single system-DNS use is allowed here).
+    let resolve_started = Instant::now();
     let ips = platform.resolve_host(host)?;
     let server_ip = ips
         .iter()
@@ -170,8 +172,10 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         .or_else(|| ips.first())
         .copied()
         .ok_or_else(|| ClientError::PlatformError("no server address".to_string()))?;
+    aetherlink_netstack::timing("resolve", resolve_started);
     aetherlink_netstack::debug_log(&format!("up: server {host} -> {server_ip}"));
     // 2. Snapshot before touching anything.
+    let snapshot_started = Instant::now();
     let mut snap = platform.snapshot()?;
     // Stale tunnel DNS means a previous teardown never finished: the state
     // file is gone, so `cleanup` has nothing to replay and would just no-op.
@@ -202,6 +206,7 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             .map_err(|e| ClientError::PlatformError(format!("state directory: {e}")))?;
     }
     aetherlink_netstack::debug_log("up: snapshot ok");
+    aetherlink_netstack::timing("snapshot", snapshot_started);
     // Applied-change log, persisted after every mutation so a crash mid-up
     // still leaves a replayable state file (DNS target = up-time iface,
     // ifIndex = up-time adapter for egress-bound deletes).
@@ -235,15 +240,19 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
         let _ = std::fs::remove_file(&state_path);
         return Err(e);
     }
+    let ipv6_started = Instant::now();
     if let Err(e) = platform.block_ipv6() {
         failed(platform, &applied);
         return Err(e);
     }
+    aetherlink_netstack::timing("ipv6_block", ipv6_started);
     // 3. TUN device.
+    let tun_started = Instant::now();
     if let Err(e) = platform.tun_up("aether0", CLIENT_TUN_IP, config.mtu) {
         failed(platform, &applied);
         return Err(e);
     }
+    aetherlink_netstack::timing("tun_up", tun_started);
     applied.push(AppliedChange::TunUp("aether0".to_string()));
     // Bound once: every `persist` below reads the same adapter index.
     let tun_ifindex: Option<u32> = platform.tun_ifindex();
@@ -254,6 +263,7 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     }
     aetherlink_netstack::debug_log("up: tun ok");
     // 5. Pin the server IP via the previous default gateway.
+    let pin_started = Instant::now();
     if let Some(gateway) = previous_gateway(&snap) {
         if let Err(e) = platform.pin_route(server_ip, gateway) {
             failed(platform, &applied);
@@ -265,7 +275,9 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             return Err(e);
         }
     }
+    aetherlink_netstack::timing("pin", pin_started);
     // 6. IP-family direct rules (domain/suffix enforced at dial time).
+    let direct_started = Instant::now();
     for rule in config.rules.rules() {
         if rule.action != Action::Direct {
             continue;
@@ -288,11 +300,14 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             }
         }
     }
+    aetherlink_netstack::timing("direct_rules", direct_started);
     // 7. Default into the tunnel.
+    let default_started = Instant::now();
     if let Err(e) = platform.default_via_tun() {
         failed(platform, &applied);
         return Err(e);
     }
+    aetherlink_netstack::timing("default_via_tun", default_started);
     applied.push(AppliedChange::DefaultViaTun);
     if let Err(e) = persist(&applied, tun_ifindex) {
         failed(platform, &applied);
@@ -300,16 +315,19 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     }
     aetherlink_netstack::debug_log("up: default-via-tun ok");
     // 8. DNS into the tunnel.
+    let dns_started = Instant::now();
     if let Err(e) = platform.force_dns(VIRTUAL_DNS_IP) {
         failed(platform, &applied);
         return Err(e);
     }
+    aetherlink_netstack::timing("dns", dns_started);
     applied.push(AppliedChange::DnsOverride(snap.dns_servers.clone()));
     if let Err(e) = persist(&applied, tun_ifindex) {
         failed(platform, &applied);
         return Err(e);
     }
     aetherlink_netstack::debug_log("up: dns ok");
+    aetherlink_netstack::timing("up_total", up_started);
     Ok(())
 }
 
@@ -410,6 +428,7 @@ fn connect_inner(
     let port: u16 = port
         .parse()
         .map_err(|_| ClientError::ConfigError("server_addr port invalid".to_string()))?;
+    let connect_started = Instant::now();
     // Resolve once, then race each address against the connect deadline:
     // plain TcpStream::connect has no timeout and would hold the FFI lock
     // for the OS SYN-retry budget (~2min on Windows) on a black-holed peer.
@@ -419,6 +438,7 @@ fn connect_inner(
         .collect();
     // Prefer IPv4 first to match `up()`'s pinned route selection.
     addrs.sort_by_key(|a| !a.is_ipv4());
+    let tcp_started = Instant::now();
     let mut last_err = "no server address".to_string();
     let mut sock = None;
     for addr in &addrs {
@@ -437,6 +457,7 @@ fn connect_inner(
         }
     }
     let sock = sock.ok_or(ClientError::PlatformError(last_err))?;
+    aetherlink_netstack::timing("tcp_connect", tcp_started);
     // Raise non-blocking AFD send buffer on Windows for high-BDP WAN uploads
     // (`4 MiB / 115ms ≈ 278 Mbps`). Never set `SO_RCVBUF` on any OS and never
     // set `SO_SNDBUF`/`SO_RCVBUF` on Linux (`setsockopt` sets `SOCK_*BUF_LOCK`,
@@ -459,6 +480,7 @@ fn connect_inner(
     sock.set_write_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|e| ClientError::PlatformError(format!("tcp write timeout: {e}")))?;
     aetherlink_netstack::debug_log(&format!("connect: tcp {host}:{port} ok"));
+    let tls_started = Instant::now();
     let name = tls::server_name(&config.outer_sni).map_err(ClientError::Core)?;
     let tls_cfg = Arc::new(match verifier {
         Some(verifier) => tls::client_config(verifier).map_err(ClientError::Core)?,
@@ -468,11 +490,15 @@ fn connect_inner(
             .map_err(ClientError::Core)?,
     });
     let mut stream = tls::connect_tls(sock, name, &tls_cfg).map_err(ClientError::Core)?;
+    aetherlink_netstack::timing("tls", tls_started);
     aetherlink_netstack::debug_log("connect: tls ok");
+    let auth_started = Instant::now();
     let nonce = aetherlink_crypto::auth::generate_nonce();
     let sess = session::handshake_client(&mut stream, config.psk.as_bytes(), &nonce)
         .map_err(ClientError::Core)?;
+    aetherlink_netstack::timing("auth", auth_started);
     aetherlink_netstack::debug_log("connect: auth ok");
+    aetherlink_netstack::timing("connect_total", connect_started);
     Ok(ConnectedTunnel { stream, sess })
 }
 

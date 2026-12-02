@@ -114,7 +114,9 @@ fn force_cleanup_with(platform: &mut dyn Platform, path: &Path) -> Result<()> {
     if !path.exists() {
         // Nothing to replay, but the adapter may still point at us: repair it
         // instead of leaving the next `up` permanently refused.
+        let heal_started = std::time::Instant::now();
         let _ = heal_stale_dns(platform);
+        aetherlink_netstack::timing("heal_total", heal_started);
         return Ok(());
     }
     match UpState::load(path) {

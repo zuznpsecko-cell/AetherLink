@@ -14,7 +14,7 @@ pub mod tun;
 #[cfg(any(target_os = "android", test))]
 pub mod android_tun;
 
-pub use debug::{debug_enabled, debug_log};
+pub use debug::{debug_enabled, debug_log, timing};
 
 use thiserror::Error;
 

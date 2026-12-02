@@ -244,8 +244,12 @@ impl TunInterface {
     /// create the adapter (needs Administrator), start a ring session.
     #[cfg(windows)]
     fn open_windows(config: &TunConfig) -> Result<Self> {
+        let wintun_started = std::time::Instant::now();
         let lib = Self::load_wintun()?;
+        crate::timing("wintun_load", wintun_started);
         crate::debug_log(&format!("wintun loaded for '{}'", config.name));
+        let open_started = std::time::Instant::now();
+        let mut created = false;
         let adapter = match wintun::Adapter::open(&lib, &config.name) {
             Ok(adapter) => {
                 crate::debug_log(&format!("wintun open existing '{}'", config.name));
@@ -256,6 +260,7 @@ impl TunInterface {
                     "wintun open '{}' missed ({e}), creating",
                     config.name
                 ));
+                created = true;
                 wintun::Adapter::create(&lib, &config.name, "AetherLink", None).map_err(|e| {
                     NetstackError::TunError(format!(
                         "wintun adapter '{}' needs Administrator rights: {e}",
@@ -264,12 +269,18 @@ impl TunInterface {
                 })?
             }
         };
+        crate::timing(
+            &format!("wintun_open_or_create(created={created})"),
+            open_started,
+        );
         // Wintun keeps an internal name ("aether0") apart from the Friendly
         // Name `netsh` addresses ("Local Area Connection N" by default).
         // Align them so `netsh interface ip set address` finds the device;
         // the OS registers renames asynchronously, hence retries.
         let mut last_err = String::new();
         let mut named = false;
+        let mut rename_retries = 0u32;
+        let rename_started = std::time::Instant::now();
         for attempt in 0..10 {
             match adapter.get_name() {
                 Ok(current) if current == config.name => {
@@ -277,6 +288,7 @@ impl TunInterface {
                         "wintun friendly name already '{}' (attempt {attempt})",
                         config.name
                     ));
+                    rename_retries = attempt;
                     named = true;
                     break;
                 }
@@ -287,6 +299,7 @@ impl TunInterface {
                     ));
                     match adapter.set_name(&config.name) {
                         Ok(()) => {
+                            rename_retries = attempt;
                             named = true;
                             break;
                         }
@@ -307,6 +320,10 @@ impl TunInterface {
                 config.name
             )));
         }
+        crate::timing(
+            &format!("wintun_rename(retries={rename_retries})"),
+            rename_started,
+        );
         let session = adapter
             .start_session(wintun::MAX_RING_CAPACITY)
             .map_err(|e| {
