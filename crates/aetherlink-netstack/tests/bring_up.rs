@@ -199,6 +199,27 @@ fn backoff_starts_short_and_keeps_total_budget() {
 }
 
 #[test]
+fn adapter_guid_is_a_stable_uuid_v4() {
+    use aetherlink_netstack::tun::AETHER_ADAPTER_GUID;
+    // Given: the one adapter GUID Windows keeps a single network profile for
+    // Then: it is a real, non-zero UUIDv4 (the version nibble is 4 and the
+    // variant bits are 10xx), not a zero/random sentinel.
+    assert_ne!(AETHER_ADAPTER_GUID, 0);
+    assert_ne!(AETHER_ADAPTER_GUID, u128::MAX);
+    assert_eq!((AETHER_ADAPTER_GUID >> 76) & 0xf, 4, "not UUIDv4");
+    assert_eq!(
+        (AETHER_ADAPTER_GUID >> 62) & 0b11,
+        0b10,
+        "not RFC 4122 variant"
+    );
+    // And it matches the documented UUID, so a drift from the DEC is caught.
+    assert_eq!(
+        AETHER_ADAPTER_GUID,
+        0x07d1_ebc5_ab49_47f2_97b5_3558_c980_3b31
+    );
+}
+
+#[test]
 fn bring_up_without_privilege_fails_cleanly() {
     // Given: fresh manager, no privileges
     let mut m = NetstackManager::bring_down_state();

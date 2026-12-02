@@ -18,6 +18,18 @@ use crate::{NetstackError, Result};
 /// newborn-adapter case succeeds in tens of milliseconds.
 pub const BRINGUP_ATTEMPTS: u32 = 10;
 
+/// Fixed GUID for the AetherLink Wintun adapter (UUIDv4).
+///
+/// Generated once as `07d1ebc5-ab49-47f2-97b5-3558c9803b31`. Windows keys the
+/// network profile by adapter GUID, so a fresh random GUID on every `up` piled
+/// up "Network 2, 3, …" profiles. Never change this value: a new GUID starts
+/// the pile again.
+pub const AETHER_ADAPTER_GUID: u128 = 0x07d1_ebc5_ab49_47f2_97b5_3558_c980_3b31;
+
+/// Attempts to create the adapter with [`AETHER_ADAPTER_GUID`] before falling
+/// back to a random GUID (the old behavior).
+const GUID_CREATE_ATTEMPTS: u32 = 3;
+
 /// Delay before the next bring-up attempt: `50, 100, 200, 400, 800, 1000…` ms.
 ///
 /// Only the gaps between attempts are returned (attempt `0` is the first
@@ -283,12 +295,7 @@ impl TunInterface {
                     config.name
                 ));
                 created = true;
-                wintun::Adapter::create(&lib, &config.name, "AetherLink", None).map_err(|e| {
-                    NetstackError::TunError(format!(
-                        "wintun adapter '{}' needs Administrator rights: {e}",
-                        config.name
-                    ))
-                })?
+                create_adapter(&lib, &config.name)?
             }
         };
         crate::timing(
@@ -361,6 +368,39 @@ impl TunInterface {
             adapter: Some(adapter),
         })
     }
+}
+
+/// Create the adapter with [`AETHER_ADAPTER_GUID`], retrying the short window
+/// where the previous device is still being deleted, then fall back to a
+/// random GUID (old behavior) with a log instead of failing the connect.
+#[cfg(windows)]
+fn create_adapter(lib: &wintun::Wintun, name: &str) -> Result<std::sync::Arc<wintun::Adapter>> {
+    let mut last_err = String::new();
+    for attempt in 0..GUID_CREATE_ATTEMPTS {
+        match wintun::Adapter::create(lib, name, "AetherLink", Some(AETHER_ADAPTER_GUID)) {
+            Ok(adapter) => {
+                crate::debug_log(&format!("wintun created '{name}' with the fixed GUID"));
+                return Ok(adapter);
+            }
+            Err(e) => {
+                last_err = format!("{e}");
+                crate::debug_log(&format!(
+                    "wintun fixed-GUID create '{name}' attempt {attempt} failed: {last_err}"
+                ));
+                if attempt + 1 < GUID_CREATE_ATTEMPTS {
+                    std::thread::sleep(bringup_backoff(attempt));
+                }
+            }
+        }
+    }
+    crate::debug_log(&format!(
+        "wintun fixed GUID failed ({last_err}), falling back to a random GUID"
+    ));
+    wintun::Adapter::create(lib, name, "AetherLink", None).map_err(|e| {
+        NetstackError::TunError(format!(
+            "wintun adapter '{name}' needs Administrator rights: {e}"
+        ))
+    })
 }
 
 impl TunInterface {
