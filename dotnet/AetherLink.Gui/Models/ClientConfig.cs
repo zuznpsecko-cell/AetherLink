@@ -54,6 +54,13 @@ public sealed class FullTunnelSection
 
     [YamlMember(Alias = "include_private_lan_direct")]
     public bool IncludePrivateLanDirect { get; set; } = true;
+
+    /// <summary>
+    /// File-only opt-in: keep the Wintun adapter between sessions. There is
+    /// deliberately no GUI control; the property exists so Save preserves it.
+    /// </summary>
+    [YamlMember(Alias = "reuse_adapter")]
+    public bool ReuseAdapter { get; set; } = false;
 }
 
 public sealed class RouteRule

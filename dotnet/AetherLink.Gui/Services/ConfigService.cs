@@ -149,6 +149,10 @@ internal static class ConfigService
             {
                 cfg.FullTunnel.IncludePrivateLanDirect = lan;
             }
+            if (m.TryGetValue("reuse_adapter", out v) && bool.TryParse(Str(v), out var ra))
+            {
+                cfg.FullTunnel.ReuseAdapter = ra;
+            }
         }
 
         if (root.TryGetValue("routing", out var r))
@@ -224,6 +228,8 @@ internal static class ConfigService
                 ["kill_switch"] = cfg.FullTunnel.KillSwitch,
                 ["restore_on_exit"] = cfg.FullTunnel.RestoreOnExit,
                 ["include_private_lan_direct"] = cfg.FullTunnel.IncludePrivateLanDirect,
+                // File-only switch: no GUI control, but Save must not drop it.
+                ["reuse_adapter"] = cfg.FullTunnel.ReuseAdapter,
             },
             ["routing"] = new Dictionary<string, object>
             {

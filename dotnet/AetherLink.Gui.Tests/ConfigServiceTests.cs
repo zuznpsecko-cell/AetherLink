@@ -170,6 +170,7 @@ public sealed class ConfigServiceTests : IDisposable
         cfg.Client.WintunDllPath = "./custom.dll";
         cfg.FullTunnel.Mtu = 1300;
         cfg.FullTunnel.DnsMode = "tunnel";
+        cfg.FullTunnel.ReuseAdapter = true;
         var path = Path.Combine(_dir, "saved.yaml");
 
         ConfigService.Save(path, cfg);
@@ -188,6 +189,9 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Equal(20, reloaded.Client.KeepaliveS);
         Assert.Equal("./custom.dll", reloaded.Client.WintunDllPath);
         Assert.Equal(1300, reloaded.FullTunnel.Mtu);
+        // File-only opt-in survives a GUI save (no toggle exposes it).
+        Assert.Contains("reuse_adapter: true", raw);
+        Assert.True(reloaded.FullTunnel.ReuseAdapter);
     }
 
     [Fact]
