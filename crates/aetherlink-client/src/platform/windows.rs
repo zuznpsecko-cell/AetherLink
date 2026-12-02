@@ -457,7 +457,20 @@ pub fn ipv6_block_args() -> Vec<String> {
 $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore);
 if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) { throw 'Windows Firewall profiles must be enabled and allow local rules' }
 if (Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object Name -eq 'AetherLink-Block-IPv6') { throw 'AetherLink IPv6 rule already exists; run cleanup' }
-New-NetFirewallRule -Name 'AetherLink-Block-IPv6' -DisplayName 'AetherLink: block IPv6 while connected' -Direction Outbound -Action Block -RemoteAddress '::/0' -Profile Any -Enabled True -PolicyStore PersistentStore | Out-Null;
+$specs = @('::/1,8000::/1', '::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', '::/0')
+$failures = @()
+$created = $false
+foreach ($spec in $specs) {
+  try {
+    New-NetFirewallRule -Name 'AetherLink-Block-IPv6' -DisplayName 'AetherLink: block IPv6 while connected' -Direction Outbound -Action Block -RemoteAddress ($spec -split ',') -Profile Any -Enabled True -PolicyStore PersistentStore | Out-Null;
+    $created = $true
+    break
+  } catch {
+    $failures += "$spec => $($_.Exception.Message)"
+    Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object Name -eq 'AetherLink-Block-IPv6' | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+  }
+}
+if (-not $created) { throw "IPv6 block rule could not be created: $($failures -join ' | ')" }
 $rule = Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore ActiveStore -ErrorAction Stop;
 if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'IPv6 rule is not active' }"#;
     vec![

@@ -346,7 +346,14 @@ fn ipv6_firewall_rule_is_owned_verified_and_removed() {
     let add = ipv6_block_args().join(" ");
     let remove = ipv6_unblock_args().join(" ");
     assert!(add.contains("AetherLink-Block-IPv6"));
-    assert!(add.contains("-RemoteAddress '::/0'"));
+    // Windows Firewall rejects the bare `::/0` catch-all prefix on current
+    // builds (E_INVALIDARG 0x80070057), so the two /1 halves must be the
+    // primary spec and `::/0` may only survive as a last-resort fallback.
+    assert!(add.contains("'::/1,8000::/1'"));
+    assert!(add.contains("::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"));
+    let primary = add.find("'::/1,8000::/1'").expect("primary IPv6 spec");
+    let fallback = add.find("'::/0'").expect("legacy fallback present");
+    assert!(primary < fallback, "the /0 form must only be tried last");
     assert!(add.contains("-Action Block"));
     assert!(add.contains("-PolicyStore ActiveStore"));
     assert!(add.contains("AllowLocalFirewallRules"));
