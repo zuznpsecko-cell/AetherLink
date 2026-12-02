@@ -7,7 +7,7 @@
 |---|---|
 | Ядро для Android (Phase 1: план интерфейса, split, `connect_protected`, `AndroidTun`, cleanup, inline CA) | ✅ готово, тесты на хосте (журнал ниже) |
 | FFI/JNI (`crates/aetherlink-ffi/src/android_api.rs`, `jni.rs`) | ✅ 9 JNI-функций: `clientCreate/Plan/Connect/AttachTun/Status/Disconnect/Free`, `lastError`, `forceCleanup`; `clientConnect` защищает сокет через `AetherCore.protectFd` → `VpnService.protect`; panic-safe, отложенный `clientFree` (DEC-024) |
-| Kotlin-хост (`apps/android`) | ✅ 15 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, `ProfileBook`, `ProfileFile`, L1-тесты Robolectric |
+| Kotlin-хост (`apps/android`) | ✅ 18 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, `ProfileBook`, `ProfileFile`, `VpnWidgetProvider`/`VpnWidgetRenderer`/`WidgetToggle` (виджет рабочего стола), L1-тесты Robolectric |
 | CI | ✅ job `android`: clippy под Android, `.so` для 3 ABI, Kotlin L1, APK-артефакт `android-debug` |
 | Сквозной туннель на устройстве | ⏳ не проверен (L2: нужен телефон/эмулятор и сервер) |
 
@@ -36,6 +36,42 @@
 Владение fd (D2): после `detachFd()` Kotlin fd не закрывает; если
 `clientAttachTun` отказал, fd закрывает ядро (`android_api::attach`). До
 `detachFd()` при ошибке закрывается `ParcelFileDescriptor`.
+
+### Виджет рабочего стола
+
+`VpnWidgetProvider` (receiver) + `VpnWidgetRenderer` + `WidgetToggle` —
+кнопка на домашнем экране переключает туннель с профилем, выбранным
+последним (активный профиль `ProfileBook`, DEC-013; сервис читает его сам
+из `ConfigStore`, через Intent ничего не передаётся). Виджет показывает имя
+профиля, состояние в одну строку (`Отключено` / `Подключение…` /
+`Подключено · сервер · область` / `Ошибка · причина`) и кнопку
+«Подключить»/«Отключить»; тап по корпусу открывает приложение.
+
+- Рендер: `VpnWidgetRenderer.ensure()` подписывается на `ServiceState` один
+  раз на процесс (вызывается из `onUpdate`, `AetherVpnService.onStartCommand`
+  и `MainActivity.onCreate`), `render()` пушит RemoteViews во все размещённые
+  экземпляры; смена/правка профиля в `MainActivity` тоже зовёт `render()`.
+  Без размещённых виджетов — пустой список, работы нет.
+- Нажатие кнопки → broadcast `WIDGET_TOGGLE` → `WidgetToggle.decide(phase,
+  consent, problems)` (чистая функция, тот же порядок проверок, что и кнопка
+  в приложении): при подключённом туннеле — `ACTION_DISCONNECT`
+  (во время `CONNECTING` тоже отключает, как и главный экран; в
+  `DISCONNECTING` — игнор), при выключенном — валидация настроек и
+  `startForegroundService(ACTION_CONNECT)`.
+- Согласие/ошибки: если `VpnService.prepare()` вернул диалог или настройки
+  не проходят `ConfigCodec.validate`, виджет не стартует сервис, а открывает
+  `MainActivity` с `EXTRA_AUTO_CONNECT` (экран сам прогоняет `onToggle()` —
+  диалог согласия и показ проблемы в статусе) и показывает тост. Если
+  Android 12+ запретил старт foreground service из фона — тот же путь.
+- Размещение: `res/xml/vpn_widget_info.xml` (min 180×60 dp, обновление раз
+  в 30 мин — страховка, реальные обновления пушатся), `exported="false"`:
+  `APPWIDGET_UPDATE` шлёт system_server (он обходит проверку exported), а
+  `WIDGET_TOGGLE` — наш собственный PendingIntent, чужое приложение кнопку
+  не нажмёт.
+
+Ограничение: диалог согласия VPN нельзя показать из фона, поэтому самое
+первое подключение (до первого разрешения) может потребовать открыть
+приложение — дальше виджет работает сам.
 
 ### Текущие ограничения
 
@@ -98,6 +134,10 @@ APK собирает и CI (артефакт `android-debug` в job `android`).
    идёт только оно.
 5. Остановить сервер → в течение пары секунд статус «Ошибка: Туннель
    оборвался», интернет возвращается.
+6. Добавить виджет AetherLink на домашний экран: показывает имя активного
+   профиля и статус; кнопка подключает/отключает последний профиль. До
+   первого разрешения VPN кнопка открывает приложение (диалог согласия) —
+   после этого работает сама.
 
 ## Конфиг
 
@@ -186,6 +226,7 @@ P2-R2 TunnelSession orchestration | ./gradlew testDebugUnitTest --tests '*Servic
 P3-R1 UI + FGS + config store | python-эмуляция check_android_host.ps1; ConfigCodecTest | RED: host-гейт 29 failed (P0-R1) | GREEN: эмуляция — 0 failed (13 файлов, LAUNCHER, specialUse, POST_NOTIFICATIONS, нет javax.crypto, нет PSK в extras); ConfigCodecTest — pending (CI) | этот PR
 P4-R1 split apply + picker | VpnBuilderSpecTest, AppPickerModelTest | RED: n/a (как P2-R2) | GREEN: pending (CI) — all/allow/deny, IPv6 black hole, пропуск не установленных пакетов, пустой allow не расширяется до «все приложения» | этот PR
 L2 device | ручная проверка (раздел «Проверка на устройстве») | RED: — | GREEN: pending (нужен телефон/эмулятор + сервер) | —
+W1-R1 виджет рабочего стола | (тесты написаны вместе с кодом, локально нет JDK/SDK — RED, как P2-R2, не наблюдался); CI job android: `./gradlew testDebugUnitTest` | RED: n/a | GREEN: pending (CI) — WidgetToggleTest (матрица решений: connect/disconnect/open-app/ignore, настройки раньше согласия), VpnWidgetTest (RemoteViews: профиль+состояние+кнопка; toggle → ACTION_CONNECT / ACTION_DISCONNECT; без согласия и с битыми настройками — открытие приложения с EXTRA_AUTO_CONNECT, сервис не стартует) | этот PR
 ```
 
 Примечание к G1: долги baseline, перечисленные в P0-R3 и G1 (88 предупреждений

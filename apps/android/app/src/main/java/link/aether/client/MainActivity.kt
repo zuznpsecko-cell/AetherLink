@@ -138,8 +138,12 @@ class MainActivity : ComponentActivity() {
         // Fields are filled only once: a rotation keeps what the user typed.
         if (savedInstanceState == null) {
             fillFields(store.loadBook().activeSettings())
+            // A restore re-delivers the original intent; auto-connect only on
+            // a fresh launch, and only with intact (restored) fields.
+            maybeAutoConnect(intent)
         }
         refreshProfiles(store.loadBook())
+        VpnWidgetRenderer.ensure(this)
     }
 
     override fun onStart() {
@@ -157,7 +161,28 @@ class MainActivity : ComponentActivity() {
         unsubscribe?.invoke()
         unsubscribe = null
         save()
+        // The widget shows the profile as saved here (field edits included).
+        VpnWidgetRenderer.render(this)
         super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        maybeAutoConnect(intent)
+    }
+
+    /**
+     * The widget opens this screen with [EXTRA_AUTO_CONNECT] when it could
+     * not start the tunnel itself (missing VPN consent or invalid settings):
+     * run the same press of the Connect button, dialogs included.
+     */
+    private fun maybeAutoConnect(intent: Intent?) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_AUTO_CONNECT, false)) return
+        intent.removeExtra(EXTRA_AUTO_CONNECT)
+        when (ServiceState.current.phase) {
+            Phase.IDLE, Phase.FAILED -> onToggle()
+            else -> Unit // already connecting/connected: nothing to do
+        }
     }
 
     private fun onToggle() {
@@ -317,6 +342,7 @@ class MainActivity : ComponentActivity() {
         fillFields(book.activeSettings())
         refreshProfiles(book)
         render(ServiceState.current)
+        VpnWidgetRenderer.render(this)
     }
 
     /** Rebuilds the spinner rows; the active profile stays selected. */
@@ -441,4 +467,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        /**
+         * Set by the widget when the tunnel could not start on its own:
+         * connect as soon as this screen is up (consent and validation
+         * dialogs still belong to the user).
+         */
+        const val EXTRA_AUTO_CONNECT = "link.aether.client.AUTO_CONNECT"
+    }
 }

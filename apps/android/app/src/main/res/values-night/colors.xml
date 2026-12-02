@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen widget chip on a dark home screen. -->
+<resources>
+    <color name="widget_background">#2A2C33</color>
+    <color name="widget_text">#F1F3F8</color>
+    <color name="widget_text_secondary">#A8AEBF</color>
+</resources>

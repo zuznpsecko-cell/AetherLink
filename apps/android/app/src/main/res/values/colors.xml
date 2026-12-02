@@ -3,4 +3,9 @@
      product icon centered inside the 72dp safe zone; see sync_icons.ps1. -->
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
+
+    <!-- Home-screen widget chip (light home screen; values-night overrides). -->
+    <color name="widget_background">#F2F4FA</color>
+    <color name="widget_text">#1B1D24</color>
+    <color name="widget_text_secondary">#5B5F6E</color>
 </resources>

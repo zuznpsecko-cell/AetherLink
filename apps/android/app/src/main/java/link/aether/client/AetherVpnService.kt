@@ -42,6 +42,9 @@ class AetherVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        // The widget observes tunnel state from here: every transition the
+        // service publishes below reaches the home screen.
+        VpnWidgetRenderer.ensure(this)
         // Started via startForegroundService: Android kills the app unless
         // startForeground runs within seconds, whatever the action is.
         goForeground(getString(R.string.notif_connecting))
