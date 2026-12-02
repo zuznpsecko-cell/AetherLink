@@ -237,6 +237,19 @@ DNS must not leak when tunnel is up.
 - Domain direct rules still work (resolve via tunnel, then route direct)
 - Full restore on disconnect prevents broken network state
 
+### Implementation addendum (desktop split, RU preset)
+The desktop pump inspects DNS answers before injecting them into TUN and
+installs a `/32` route via the captured physical gateway for every address
+that must bypass the tunnel. Domain/suffix rules now work on Windows (only
+IP/CIDR rules used to be installed). `routing.presets: [ru]` adds Russian
+suffixes (`.ru`, `.su`, `.рф`, `.moscow`, `.москва`, `.мск`, plus
+`yandex.com`, `yandex.net`, `vk.com`) and uses the embedded RIR IPv4
+allocation list as a classifier, not as a wholesale route table: routes are
+created lazily from visited answers and deduplicated per session. An explicit
+`tunnel` rule for a name still wins over the preset. Routes are journaled as
+`AppliedChange::DirectRoute` so `down`/`cleanup` removes them with the rest of
+bring-up state.
+
 ---
 
 ## DEC-011: Android minSdk 26, targetSdk 35

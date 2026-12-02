@@ -62,6 +62,11 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool FullTunnel { get; set; } = true;
 
+    // Built-in `ru` bypass preset (routing.presets): Russian names and
+    // Russian-hosted addresses are routed direct, lazily, from DNS answers.
+    [ObservableProperty]
+    public partial bool RuPreset { get; set; }
+
     [ObservableProperty]
     public partial string ConfigPath { get; set; } = "";
 
@@ -702,6 +707,7 @@ public partial class MainViewModel : ViewModelBase
 
             DnsMode = cfg.FullTunnel.DnsMode;
             FullTunnel = cfg.FullTunnel.Enabled;
+            RuPreset = cfg.Routing.Presets.Contains("ru");
             RaiseBookChanged();
             Rules.Clear();
             foreach (var r in cfg.Routing.Rules)
@@ -737,6 +743,7 @@ public partial class MainViewModel : ViewModelBase
                 .Where(r => !(string.IsNullOrWhiteSpace(r.Name)
                               && string.IsNullOrWhiteSpace(r.WhenValue)))
                 .ToList();
+            _config.Routing.Presets = RuPreset ? new List<string> { "ru" } : new List<string>();
             Services.ConfigService.Save(ConfigPath, _config);
         }
         catch (Exception ex)

@@ -155,6 +155,14 @@ internal static class ConfigService
         {
             var m = AsMap(r);
             if (m.TryGetValue("default_action", out var v)) cfg.Routing.DefaultAction = Str(v);
+            if (m.TryGetValue("presets", out var ps) && ps is IEnumerable<object> presets)
+            {
+                foreach (var preset in presets)
+                {
+                    var name = Str(preset);
+                    if (!string.IsNullOrWhiteSpace(name)) cfg.Routing.Presets.Add(name);
+                }
+            }
             if (m.TryGetValue("rules", out var rs) && rs is IEnumerable<object> list)
             {
                 foreach (var item in list)
@@ -220,6 +228,7 @@ internal static class ConfigService
             ["routing"] = new Dictionary<string, object>
             {
                 ["default_action"] = cfg.Routing.DefaultAction,
+                ["presets"] = cfg.Routing.Presets,
                 ["rules"] = rules,
             },
         };

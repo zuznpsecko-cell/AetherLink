@@ -105,6 +105,9 @@
             <TabItem Header="Routes">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="4">
+                        <CheckBox Content="Russian sites bypass tunnel (RU preset)"
+                                  IsChecked="{Binding RuPreset}"
+                                  ToolTip.Tip="Resolve .ru/.su/.рф/.moscow names and Russian-hosted services through the tunnel, then route them direct. Routes are added lazily for sites you actually visit." />
                         <Button Content="Add rule" Command="{Binding AddRuleCommand}" />
                     </StackPanel>
                     <DataGrid ItemsSource="{Binding Rules}" AutoGenerateColumns="False"

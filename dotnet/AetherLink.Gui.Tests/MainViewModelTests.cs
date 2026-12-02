@@ -342,6 +342,30 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
+    public void RuPreset_RoundTripsThroughConfig()
+    {
+        // Given: a config that already enables the preset.
+        var vm = Create("""
+            client:
+              server_addr: home.example.com:443
+              psk: psk-home-0123456789
+            routing:
+              presets: [ru]
+            """);
+        Assert.True(vm.RuPreset);
+
+        // When: the user turns it off and saves -> Then: the key is gone.
+        vm.RuPreset = false;
+        vm.SaveConfig();
+        Assert.Empty(ConfigService.Load(_path).Routing.Presets);
+
+        // And enabling it again persists `ru`.
+        vm.RuPreset = true;
+        vm.SaveConfig();
+        Assert.Equal(new[] { "ru" }, ConfigService.Load(_path).Routing.Presets);
+    }
+
+    [Fact]
     public void Shutdown_PersistsProfileEdits()
     {
         var vm = Create();

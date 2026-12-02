@@ -116,6 +116,9 @@ public sealed class RoutingSection
 
     [YamlMember(Alias = "rules")]
     public List<RouteRule> Rules { get; set; } = new();
+
+    [YamlMember(Alias = "presets")]
+    public List<string> Presets { get; set; } = new();
 }
 
 public sealed class GuiClientConfig

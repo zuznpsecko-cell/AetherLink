@@ -219,6 +219,26 @@ public sealed class ConfigServiceTests : IDisposable
     }
 
     [Fact]
+    public void Save_KeepsRoutingPresets()
+    {
+        var cfg = new GuiClientConfig();
+        cfg.Client.Endpoints = new List<EndpointProfile>
+        {
+            Endpoint("home", "home.example.com:443", psk: "psk-home-0123456789"),
+        };
+        cfg.Client.ActiveEndpoint = "home";
+        cfg.Routing.Presets.Add("ru");
+        var path = Path.Combine(_dir, "presets.yaml");
+
+        ConfigService.Save(path, cfg);
+        var raw = File.ReadAllText(path);
+        var reloaded = ConfigService.Load(path);
+
+        Assert.Contains("presets:", raw);
+        Assert.Equal(new[] { "ru" }, reloaded.Routing.Presets);
+    }
+
+    [Fact]
     public void Save_WithoutEndpoints_WritesEmptyMirror()
     {
         var cfg = new GuiClientConfig();
