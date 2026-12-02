@@ -1,9 +1,12 @@
 # PLAN — ускорение подключения Windows-клиента AetherLink
 
-_Дата: 2026-12-02. Ветка-основа: `main` @ `ca5124a`. Исполнитель: локальный агент на Windows-машине._
+_Дата: 2026-12-02. Ветка-основа: `main` @ `b325350` (после мерджа этого плана). Исполнитель:
+локальный агент на Windows-машине._
 
-Статус: план к исполнению. Фазы выполняются **строго по порядку**, каждая — отдельным коммитом
-с зелёными гейтами. Фазы с пометкой **[решение владельца]** не начинать без явного «да».
+Статус: план к исполнению. Ревизия 2: connect-first с перебором IPv4-адресов, heal stale DNS до
+resolve, P8b через новый FFI-экспорт, P9 вынесен в отдельный план `PLAN_IPHELPER_WINDOWS.md`.
+Фазы выполняются **строго по порядку**, каждая — отдельным коммитом с зелёными гейтами. Фазы с
+пометкой **[решение владельца]** не начинать без явного «да».
 
 ---
 
@@ -26,23 +29,34 @@ _Дата: 2026-12-02. Ветка-основа: `main` @ `ca5124a`. Исполн
 | 9 | TCP+TLS+AUTH | `Client::attach_transport` → `lifecycle::connect` | **второй** resolve + сеть | 2–3 RTT |
 | 10 | Egress-проверка | GUI `MainViewModel.RefreshEgressAsync` | HTTPS к ipify | до 7 с/провайдер, спиннер горит |
 
-Итого ≈17 дочерних процессов на одно подключение; сервер проверяется последним, поэтому неверный
-PSK/лежащий сервер обнаруживается только после всех мутаций системы и отката.
+Итого ≈17 дочерних процессов на одно подключение (оценка; P1 считает фактические запуски по
+строкам `run:`); сервер проверяется последним, поэтому неверный PSK/лежащий сервер обнаруживается
+только после всех мутаций системы и отката.
 
-### 0.2. Найденная ошибка корректности (входит в план, фаза P2)
+### 0.2. Найденные ошибки корректности (входят в план, фаза P2)
 
-`lifecycle::connect_inner` повторно резолвит `server_addr` через `to_socket_addrs()` **после**
-`force_dns(10.255.0.1)`, когда pump ещё не запущен. Работает только за счёт кэша DNS Windows.
-При пустом кэше (короткий TTL, `ipconfig /flushdns`, отключённый Dnscache) запрос уходит в мёртвый
-TUN → таймауты DNS-клиента → сбой подключения. При нескольких A-записях возможен выбор IP,
-отличного от закреплённого pin-маршрутом. Также нарушает канон §5 AGENT_INSTRUCTIONS
-(«resolve один раз до up → pin IP»).
+1. **Повторный резолв после `force_dns`.** `lifecycle::connect_inner` резолвит `server_addr`
+   через `to_socket_addrs()` ещё раз **после** `force_dns(10.255.0.1)`, когда pump ещё не
+   запущен. Работает только за счёт кэша DNS Windows. При пустом кэше (короткий TTL,
+   `ipconfig /flushdns`, отключённый Dnscache) запрос уходит в мёртвый TUN → таймауты
+   DNS-клиента → сбой подключения.
+2. **Резолв раньше лечения stale DNS.** `up` резолвит сервер до snapshot/`heal_stale_dns`.
+   Если после краха на физическом адаптере остался `10.255.0.1`, а state-файла уже нет, резолв
+   уходит в мёртвый резолвер и падает раньше, чем срабатывает heal. GUI маскирует это
+   `HealBeforeUp`, CLI — нет.
+3. **Pin может не совпасть с фактическим IP.** При нескольких A-записях `up` закрепляет первый
+   IPv4, а `connect_inner` перебирает все адреса и может подключиться к другому. Нарушает канон
+   §5 AGENT_INSTRUCTIONS («resolve один раз до up → pin IP»).
 
 ### 0.3. Границы
 
 Входит: `crates/aetherlink-client`, `crates/aetherlink-netstack` (Windows-часть TUN),
-`crates/aetherlink-ffi` (только если меняется сигнатура вызова `up_full` — не должна),
-`dotnet/AetherLink.Gui` (только P10), `scripts/` (замеры), `docs/`.
+`crates/aetherlink-ffi` (сигнатура `up_full` не меняется; в P8b допускается новый экспорт
+`aether_adapter_remove` с контрактным тестом), `dotnet/AetherLink.Gui` (только P10),
+`dotnet/AetherLink.Client` (только команда `remove-adapter` в P8b), `configs/` (пример конфига
+P8b), `deploy/windows/` (uninstall P8b), `scripts/` (замеры и `check_thin_hosts.ps1`),
+`AGENT_INSTRUCTIONS.md` §3 (FFI-контракт при новом экспорте), `docs/`. `Cargo.toml`/`Cargo.lock`
+не трогаются: P9 с зависимостью `windows-sys` вынесен в `PLAN_IPHELPER_WINDOWS.md`.
 
 **Не входит / запрещено:**
 
@@ -66,11 +80,14 @@ TUN → таймауты DNS-клиента → сбой подключения.
 | После фазы | T_up (ориентир) | T_fail (ориентир) |
 |---|---|---|
 | Baseline (P1) | замерить | замерить |
-| P2–P6 | −2…6 с от baseline | < 1 с + RTT, **без единой мутации системы** |
+| P2–P6 | −2…6 с от baseline | < 1 с + 3×RTT (TCP+TLS+AUTH), **без единой мутации системы** |
 | P7–P8 | ещё −1…2 с | без изменений |
-| P9 | подготовка системы < 0,5 с | без изменений |
+| P9 (отдельный план) | подготовка системы < 0,5 с | без изменений |
 
-Если фактический baseline другой — цифры пересчитать в P1 и записать в `docs/CONNECT_TIMING.md`.
+T_fail включает TCP+TLS+AUTH (около трёх RTT), а не один RTT. Перебор IPv4-адресов в `connect_any`
+ограничен общим бюджетом (15 с), поэтому «несколько недоступных адресов» не растягивают ошибку до
+`N × CONNECT_TIMEOUT`. Если фактический baseline другой — цифры пересчитать в P1 и записать в
+`docs/CONNECT_TIMING.md`.
 
 ---
 
@@ -93,8 +110,8 @@ TUN → таймауты DNS-клиента → сбой подключения.
    dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release
    ```
 
-   Если фаза добавляет зависимость (P9), один раз выполнить `cargo build` **без** `--locked`,
-   закоммитить обновлённый `Cargo.lock`, затем прогнать гейты с `--locked`.
+   Если фаза добавляет зависимость (`Cargo.toml`/`Cargo.lock`), один раз выполнить `cargo build`
+   **без** `--locked`, закоммитить обновлённый `Cargo.lock`, затем прогнать гейты с `--locked`.
 4. Live-проверки (L3) требуют **elevated PowerShell + VPS**. Если среды нет — фазу закрыть кодом и
    L1/L2-тестами, а L3 пометить `PENDING` в отчёте и в `docs/STATUS.md`. Не выдумывать результаты
    замеров.
@@ -139,21 +156,35 @@ DoD: зелёные гейты, рабочий live-туннель (или `PEND
    (+ флаг `created=true/false`), `wintun_rename`, `netsh_enable`, `netsh_metric`, `netsh_addr`,
    `netsh_mtu`, число ретраев каждого шага.
 6. `cleanup::force_cleanup_with`: `heal_total`.
-7. `platform.rs::run`: уже пишет `run: ...`; добавить после выполнения `run-done: <prog> <ms>ms`.
+7. `platform.rs`: свести все запуски дочерних процессов к одному логирующему хелперу. Сейчас
+   `run` пишет `run: ...`, а `read_route_table`/`read_ipconfig_text` (`windows.rs`) запускают
+   `route`/`ipconfig` мимо него — без этого счётчик процессов по `run:` занижен. Каждый запуск
+   должен писать `run: <prog>` и после выполнения `run-done: <prog> <ms>ms`.
 8. Новый скрипт `scripts/measure_connect.ps1`:
-   - параметры: `-Config client.local.yaml`, `-Runs 5`, `-WrongPsk` (опционально — копия конфига
-     с испорченным PSK во временный файл, удалить после);
+   - параметры: `-Config client.local.yaml`, `-Runs 5`, `-Scenario clean|stale` (default `clean`),
+     `-WrongPsk` (опционально — копия конфига с испорченным PSK во временный файл, удалить после);
    - требует admin, как `live_tunnel.ps1`; выполняет pre-clean (`down`, `cleanup`);
-   - на каждый прогон: `$env:AETHERLINK_DEBUG='1'`, `Start-Process AetherLink.Client.exe "<cfg> up"`
-     с `-RedirectStandardOutput/-RedirectStandardError` в `logs\measure-<n>-{out,err}.txt` (как в
-     `live_tunnel.ps1`), `Stopwatch` до появления `Tunnel up` в out-файле (опрос каждые **50 мс**,
-     не 2 с как в `live_tunnel.ps1`, иначе замер бессмыслен) или до выхода процесса с ошибкой;
-     основной источник цифр — строки `timing:` из err-файла, Stopwatch — контрольный;
+   - **clean**: измеряет обычный `up`; **stale**: перед каждым измеряемым прогоном создаёт stale
+     state — запускает `up`, ждёт в err строку `up: tun ok` (или `timing: tun_up`) и убивает
+     процесс `Stop-Process -Force`; затем измеряемый `up` проходит StaleState → replay state-файла
+     → retry (как `CoreRecovery` в CLI). Процессы подготовки stale-состояния пишутся в отдельный
+     лог и в счётчик не входят;
+   - на каждый измеряемый прогон: `$env:AETHERLINK_DEBUG='1'`,
+     `Start-Process AetherLink.Client.exe "<cfg> up"` с
+     `-RedirectStandardOutput/-RedirectStandardError` в `logs\measure-<scenario>-<n>-{out,err}.txt`
+     (как в `live_tunnel.ps1`), `Stopwatch` до появления `Tunnel up` в out-файле (опрос каждые
+     **50 мс**, не 2 с как в `live_tunnel.ps1`, иначе замер бессмыслен) или до выхода процесса с
+     ошибкой. Файлы читаются без `Get-Content` через
+     `[IO.File]::Open(path, 'Open', 'Read', 'ReadWrite')` + `StreamReader` с дочитыванием новых
+     строк: `Get-Content -Tail` тоже может упереться в блокировку;
+   - основной источник цифр — строка `timing: up_full_total` из err-файла; `Stopwatch` —
+     контрольный;
    - остановка — тем же способом, что `live_tunnel.ps1` в `finally`: `AetherLink.Client.exe <cfg> down`,
      затем `Stop-Process -Name AetherLink.Client`; пауза 2 с между прогонами;
-   - парсит строки `timing:` и `run-done:`, печатает таблицу «шаг → медиана/мин/макс» и пишет её
-     в `logs\connect-timing-<yyyyMMdd-HHmm>.md`;
-   - в `finally` всегда `down` + `cleanup` (сеть пользователя не должна остаться в туннеле).
+   - парсит строки `timing:` и `run:`/`run-done:`, считает **фактическое** число запусков
+     процессов по `run:` (не по оценке из §0.1), печатает таблицу «шаг → медиана/мин/макс» +
+     число процессов и пишет её в `logs\connect-timing-<yyyyMMdd-HHmm>.md`;
+   - в `finally` всегда `down` + `cleanup` (сеть пользователя не должна остаться в туннеле);
    - PSK и содержимое конфига в лог/вывод **не** печатать.
 
 ### Тесты
@@ -163,16 +194,19 @@ DoD: зелёные гейты, рабочий live-туннель (или `PEND
 
 ### Проверка (L3)
 
-- Запустить `scripts\measure_connect.ps1 -Runs 5` и `-WrongPsk -Runs 3`.
+- Запустить `scripts\measure_connect.ps1 -Scenario clean -Runs 5`, `-Scenario stale -Runs 5` и
+  `-WrongPsk -Runs 3`.
 - Создать `docs/CONNECT_TIMING.md`: окружение (версия Windows, локаль, число адаптеров, RTT до VPS),
-  таблица baseline. Этот файл пополняется после каждой следующей фазы (колонка на фазу).
+  таблица baseline clean/stale с фактическим числом процессов. Этот файл пополняется после каждой
+  следующей фазы (колонка на фазу).
 
-DoD: таблица baseline в `docs/CONNECT_TIMING.md` (или `PENDING`), гейты зелёные.
+DoD: таблица baseline clean/stale с числом процессов в `docs/CONNECT_TIMING.md` (или `PENDING`),
+гейты зелёные.
 Коммит: `client: per-step connect timing under AETHERLINK_DEBUG + measure script`.
 
 ---
 
-## P2. Connect-first: один resolve, сервер проверяется до мутаций системы
+## P2. Connect-first: heal DNS, один resolve, перебор IPv4, сервер проверяется до мутаций
 
 **Цель:** исправить §0.2 и сделать T_fail мгновенным без каких-либо изменений в системе.
 Сейчас последовательно (параллельность — в P7).
@@ -180,82 +214,141 @@ DoD: таблица baseline в `docs/CONNECT_TIMING.md` (или `PENDING`), г�
 ### Изменения
 
 1. `lifecycle.rs`:
-   - `pub fn resolve_server(platform: &mut dyn Platform, config: &ClientConfig) -> Result<SocketAddr>` —
-     парсит `host:port`, вызывает `platform.resolve_host(host)`, выбирает IPv4 первым (как сейчас
-     в `up`), возвращает `SocketAddr`. Единственное место использования system DNS.
-   - `pub fn connect_to(addr: SocketAddr, config, verifier, connect_timeout) -> Result<ConnectedTunnel>` —
+   - `pub fn resolve_server(platform: &mut dyn Platform, config: &ClientConfig) -> Result<Vec<SocketAddr>>` —
+     парсит `host:port`, вызывает `platform.resolve_host(host)`, **фильтрует только IPv4** и
+     возвращает адреса в порядке ответа DNS. IPv6 отбрасывается: pin-маршрут для IPv6 не
+     реализован (`ipv6 pin routes pending`), а `block_ipv6` оборвёт транспорт, поднятый по IPv6.
+     Если IPv4 нет — понятная ошибка `no IPv4 server address (IPv6-only is not supported)`.
+     Единственное место использования system DNS для сервера.
+   - `pub fn connect_to(addr: SocketAddr, config, verifier, connect_timeout, protector?) -> Result<ConnectedTunnel>` —
      как `connect_inner`, но **без** резолва: один адрес, SNI из `config.outer_sni`.
-     `connect_inner` переписать поверх него (резолв + перебор адресов сохраняется для
+   - `pub fn connect_any(addrs: &[SocketAddr], config, verifier, budget) -> Result<(SocketAddr, ConnectedTunnel)>` —
+     перебирает адреса через `connect_to` и возвращает **фактически выбранный** адрес вместе с
+     транспортом. Общий бюджет (`CONNECT_ANY_BUDGET = 15s`) на весь перебор, а не
+     `N × CONNECT_TIMEOUT`; на каждый адрес — `min(CONNECT_TIMEOUT, остаток бюджета)` (если
+     остаток меньше ~1 с, перебор прекращается). `PermissionDenied` и ошибки TLS/AUTH —
+     окончательные (следующий адрес не поможет); перебор продолжается только на `PlatformError`
+     TCP-подключения, как сейчас.
+   - `connect_inner` переписать поверх `connect_to` (резолв + перебор адресов сохраняется для
      существующих публичных `connect`/`connect_with_timeout`/`connect_protected` — их поведение
-     и тесты не меняются).
+     и тесты не меняются; Android-путь не трогаем).
    - `pub fn up_with_server(platform, config, server_ip: IpAddr) -> Result<()>` — тело текущего
-     `up` без шага 1. `up()` = `resolve_server` + `up_with_server` (обратная совместимость тестов
-     `tests/up_down.rs`).
-   - Проверка `state_path.exists()` (StaleState) должна остаться **первой** в `up_with_server` и
-     дополнительно выполняться в `up_full` до сетевого connect, чтобы StaleState по-прежнему
-     возвращался без похода в сеть и GUI-логика `CleanupAndRetry` не изменилась.
-2. `lib.rs`, `Client::up_full`:
+     `up` без шага resolve; IPv4 гарантирован `resolve_server`, но сигнатура берёт `IpAddr`, чтобы
+     `addr.ip()` из `connect_any` подходил без конверсий. `up()` = `prepare_connect` + первый IPv4 +
+     `up_with_server` (обратная совместимость тестов `tests/up_down.rs`).
+   - `pub(crate) fn prepare_connect(platform, config) -> Result<Vec<SocketAddr>>`: берёт
+     `RECONFIGURE`, проверяет `state_path.exists()` (StaleState), вызывает
+     `cleanup::heal_stale_dns(platform)`, затем `resolve_server`. Отдельная функция нужна, чтобы
+     не держать `RECONFIGURE` во время сетевого connect (DEC-019), но и не резолвить до heal.
+     `up_with_server` берёт тот же mutex и **повторно** проверяет state-файл: между prepare и
+     мутациями мог появиться stale state.
+   - `pub fn up_with_addr(platform, config) -> Result<SocketAddr>` для legacy `Client::up`/`up_on`:
+     `prepare_connect` + первый адрес + `up_with_server`, возвращает выбранный (закреплённый) адрес.
+     `lifecycle::up` остаётся обёрткой над ним для существующих тестов.
+   - Проверка `state_path.exists()` (StaleState) должна остаться **первой** и в `prepare_connect`,
+     и в `up_with_server`; `up_full` вызывает `prepare_connect` до сетевого connect, поэтому
+     StaleState по-прежнему возвращается без похода в сеть и GUI-логика `CleanupAndRetry` не
+     меняется.
+2. `platform.rs`:
+   - `Platform::dns_servers(&mut self) -> Result<Vec<String>>` с дефолтом
+     `self.snapshot().map(|s| s.dns_servers)`; `RealPlatform` — `windows::read_dns()` (один
+     `ipconfig /all`), `FakePlatform` — возвращает `self.dns.clone()` и пишет `dns_servers` в
+     `call_log`.
+   - `cleanup::heal_stale_dns` больше не делает `snapshot()`: сначала `dns_servers()`, и только
+     если там есть `10.255.0.1`, сбрасывает DNS на DHCP (интерфейс — `captured_iface()` с
+     fallback на `default_iface()` внутри `reset_dns_dhcp`). Это перенос пункта из P5 в P2.
+3. `lib.rs`, `Client::up_full`:
    ```text
    if up → Ok
-   stale-state check (без мутаций)           → Err(StaleState)
-   addr   = resolve_server(platform, config)  → Err без мутаций
-   tunnel = connect_to(addr, ...)             → Err без мутаций (T_fail)
-   lifecycle::up_with_server(platform, config, addr.ip())
+   addrs = lifecycle::prepare_connect(platform, config)   // state check + heal + resolve
+   (addr, tunnel) = lifecycle::connect_any(addrs, ...)    // Err без мутаций (T_fail)
+   lifecycle::up_with_server(platform, config, addr.ip()) // snapshot + мутации
         on Err → drop(tunnel); Err (up уже откатил себя)
    attach_connected(tunnel, reconnect_cfg с server_addr = addr)
         on Err → lifecycle::down(platform); Err
+   self.selected_server_addr = Some(addr)
    self.up = true
    ```
+   - `Client` получает поле `selected_server_addr: Option<SocketAddr>`. `Client::up`/`up_on`
+     сохраняют адрес из `lifecycle::up_with_addr`.
+   - `Client::attach_transport` больше не резолвит: `up`/`up_full` сохраняют выбранный `addr`, и
+     `attach_transport` вызывает `connect_to` с ним. Если адреса нет — ошибка `up first`. Это
+     закрывает старый путь для всех хостов, а не только для FFI; `#[deprecated]` не ставим (тесты
+     вызывают функцию, clippy с `-D warnings` упал бы). В doc-комментарии отметить, что основной
+     путь — `up_full`.
    - Новый приватный `attach_connected(tunnel, verifier)` — общая часть с `attach_transport`
      (router, `TlsPumpOptions`, reconnect-замыкание на уже известный `SocketAddr`).
-     `attach_transport` оставить публичным (используется тестами/хостами) и реализовать через
-     `connect` + `attach_connected`.
-3. Почему безопасно (записать в DEC): TCP-соединение установлено через физический default;
-   pin-маршрут `/32` до `server_ip` ставится **до** `default_via_tun`, поэтому сокет продолжает
-   ходить мимо TUN. Pump запускается только после `force_dns`, как и сейчас — DNS_NO_LEAK не
-   меняется. Если `previous_gateway` отсутствует, поведение то же, что сейчас (pin не ставится).
-4. Таймауты: сокет простаивает, пока идёт `up_with_server` (секунды). `HANDSHAKE_TIMEOUT` (15 с) —
+     `attach_transport` реализовать через `connect_to` + `attach_connected`.
+4. Почему безопасно (записать в DEC):
+   - TCP-соединение установлено через физический default до любых мутаций; `connect_any`
+     возвращает IP, к которому реально подключились, и pin `/32` ставится ровно на него **до**
+     `default_via_tun`, поэтому сокет продолжает ходить мимо TUN.
+   - Snapshot после connect безопасен: открытое TCP-соединение не добавляет маршрутов и не меняет
+     DNS. Stale-DNS heal выполняется до resolve, поэтому резолв не уходит в мёртвый TUN.
+   - Pump запускается только после `force_dns`, как и сейчас — DNS_NO_LEAK не меняется.
+   - Фильтр IPv4 обязателен: IPv6 pin не реализован, а `block_ipv6` оборвёт IPv6-транспорт.
+   - Если `previous_gateway` отсутствует, поведение то же, что сейчас (pin не ставится).
+5. Таймауты: сокет простаивает, пока идёт `up_with_server` (секунды). `HANDSHAKE_TIMEOUT` (15 с) —
    это read/write timeout на сокете, pump перевооружает его; keepalive сервера/dead-peer (DEC-025,
-   45 с) не успевает сработать. Добавить в `up_full` assert-лог, если между connect и стартом pump
-   прошло > 10 с (`debug_log`, без паники).
+   45 с) не успевает сработать. Общий бюджет `connect_any` — 15 с; при нескольких адресах
+   `CONNECT_TIMEOUT` делится между ними, а не умножается. Добавить в `up_full` assert-лог, если
+   между connect и стартом pump прошло > 10 с (`debug_log`, без паники).
 
 ### Тесты (сначала красные)
 
 Для проверки порядка нужен шов: вынести логику `up_full` в
 `pub(crate) fn up_full_with<P: Platform + ?Sized, C>(platform: &mut P, config, connector: C, attach: A)`
-либо в `lifecycle::bring_up(platform, config, connect: impl FnOnce(SocketAddr) -> Result<T>) -> Result<T>`,
+либо в `lifecycle::bring_up(platform, config, connect: impl FnOnce(&[SocketAddr]) -> Result<(SocketAddr, T)>) -> Result<(SocketAddr, T)>`,
 где `T` — тип транспорта (в тестах — `()`/маркер). `Client::up_full` вызывает его с реальным
-`connect_to`.
+`connect_any`.
 
 - L1 `tests/up_down.rs` (или новый `tests/connect_first.rs`) с `FakePlatform`:
   - `connect_failure_leaves_system_untouched`: коннектор возвращает `Err(Core(...auth...))` →
     `plat.call_log()` не содержит ни одного `apply:`/`attempt:Ipv6Block`/`attempt:TunUp`,
     state-файла нет.
-  - `connector_receives_the_resolved_ip_and_pin_uses_the_same_ip`: коннектор записывает адрес;
-    `plat.has_pinned(&addr.ip().to_string())` после up.
+  - `connector_receives_the_resolved_ip_and_pin_uses_the_same_ip`: коннектор записывает
+    выбранный адрес; `plat.has_pinned(&chosen.ip().to_string())` после up. Для нескольких
+    A-записей pin ставится на победителя, а не на первый адрес.
   - `stale_state_is_reported_before_any_network_io`: state-файл существует → `StaleState`,
     коннектор не вызывался.
   - `resolve_runs_exactly_once`: счётчик вызовов `resolve_host` в `FakePlatform` = 1 (добавить
     счётчик/запись в лог `resolve`, если её нет).
+  - `stale_dns_is_healed_before_resolve`: `FakePlatform::with_dns(["10.255.0.1"])`, state-файла
+    нет → `dns_servers`/`dns_dhcp` в логе раньше `resolve`, DNS сброшен до connect.
+  - `ipv6_only_server_is_rejected_before_mutations`: `resolve_host` возвращает только IPv6 →
+    понятная ошибка, коннектор не вызывался, ни одного `apply:`.
+  - `cleanup_without_state_and_clean_dns_does_not_snapshot`: при чистом DNS `snapshot` не
+    вызывался (перенесённый из P5 тест `dns_servers`); существующий
+    `cleanup_without_state_heals_stale_tunnel_dns` остаётся зелёным.
   - `platform_failure_after_connect_drops_transport_and_rolls_back`:
     `FakePlatform::failing_at(Step::DnsForce, ..)` → Err, маршруты/DNS восстановлены, транспорт
     дропнут (маркер-тип с `Drop`, выставляющим флаг).
 - L1 `tests/connect.rs`: `connect_to_uses_given_addr_without_dns` — локальный TLS-сервер из
-  существующего хелпера, `config.server_addr = "does-not-resolve.invalid:443"`, `connect_to(127.0.0.1:port)`
-  → успех (доказывает отсутствие повторного резолва).
+  существующего хелпера, `config.server_addr = "does-not-resolve.invalid:443"`,
+  `connect_to(127.0.0.1:port)` → успех (доказывает отсутствие повторного резолва);
+  `connect_any_returns_the_winning_address` — первый адрес закрыт, второй слушает, результат —
+  второй адрес и рабочий транспорт.
+- L1 `tests/client_tunnel.rs` (или `tests/connect_first.rs`):
+  `attach_transport_without_up_returns_up_first` — без `up`/`selected_server_addr` ошибка
+  «up first», без сетевого вызова.
 - Существующие `connect_*`, `connect_protected*`, `client_tunnel*`, `up_down*` — зелёные без правок.
 
 ### Проверка (L3)
 
 - `ipconfig /flushdns` непосредственно перед Connect, сервер задан **именем** → подключение
   успешно (регрессия §0.2).
-- Неверный PSK: ошибка < 1 с + RTT; после ошибки нет адаптера `aether0`
+- На адаптере оставлен `10.255.0.1` без state-файла → Connect успешен, резолв идёт после heal.
+- Сервер с двумя A-записями, первый IP недоступен → Connect успешен через второй, pin стоит на
+  втором.
+- Неверный PSK: ошибка < 1 с + 3×RTT (TCP+TLS+AUTH); после ошибки нет адаптера `aether0`
   (`Get-NetAdapter aether0` пусто), нет правила `AetherLink-Block-IPv6`, `route print -4` и
   `Get-DnsClientServerAddress` идентичны снимку до попытки.
-- Сервер недоступен (black-hole IP): ошибка через `CONNECT_TIMEOUT` (10 с), система не тронута.
+- Сервер недоступен (black-hole IP): ошибка примерно через `CONNECT_TIMEOUT` (10 с) для одного
+  адреса и не более общего бюджета `connect_any` (15 с) для нескольких, а не `N × 10 с`; система
+  не тронута.
 
 DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 (черновик, см. §«Документация»).
-Коммит: `client: connect before touching the system; resolve the server once`.
+Коммит: `client: connect before touching the system; heal DNS and resolve once`.
 
 ---
 
@@ -294,7 +387,8 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
 
 ## P4. IPv6 block: без перебора всех правил брандмауэра
 
-**Цель:** сократить самый дорогой шаг без смены механизма (WFP — опция в P9e).
+**Цель:** сократить самый дорогой шаг без смены механизма (WFP — опция в отдельном
+`PLAN_IPHELPER_WINDOWS.md`, P9e).
 
 ### Изменения (`windows::ipv6_block_args`, `ipv6_unblock_args`)
 
@@ -331,9 +425,9 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
 
 ---
 
-## P5. Snapshot за один проход и дешёвый self-heal
+## P5. Snapshot за один проход
 
-**Цель:** 8 вызовов `route print`/`ipconfig /all` → 3.
+**Цель:** 8 вызовов `route print`/`ipconfig /all` → 3 на чистом пути.
 
 ### Изменения
 
@@ -342,25 +436,22 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
 2. `RealPlatform::snapshot`: один `read_route_table()` + один `read_ipconfig_text()`; DNS и имя
    default-интерфейса извлекаются из **этого же** текста. `capture_default_iface`/`iface_name_for`
    оставить для `default_iface()` (fallback, когда snapshot не делался).
-3. `Platform` trait: новый метод с реализацией по умолчанию
-   `fn dns_servers(&mut self) -> Result<Vec<String>> { self.snapshot().map(|s| s.dns_servers) }`.
-   `RealPlatform` → `windows::read_dns()` (один `ipconfig /all`).
-4. `cleanup::heal_stale_dns`: сначала `platform.dns_servers()`; полный `snapshot()` (нужен для
-   `captured_iface`) — **только** если в списке есть `10.255.0.1`.
-5. GUI `HealBeforeUp` не трогать: после п.4 он стоит один `ipconfig`.
+3. GUI `HealBeforeUp` не трогать: после P2 stale DNS лечится в ядре до resolve, а GUI pre-heal
+   остаётся безопасным; на чистом пути он стоит один `dns_servers` (`ipconfig /all`), после P5
+   snapshot — один `route print` + один `ipconfig /all`.
+
+`Platform::dns_servers` и обновлённый `cleanup::heal_stale_dns` уже перенесены в P2; здесь остаётся
+только однопроходный snapshot и `iface_name_in`.
 
 ### Тесты
 
 - L1 `windows_net.rs`: `iface_name_in_finds_adapter_by_ip` (EN и RU-фикстуры, уже есть
   `IPCONFIG` и локализованные константы).
-- L1 `up_down.rs`: `cleanup_without_state_and_clean_dns_skips_full_snapshot` — в `FakePlatform`
-  писать в `call_log` `snapshot` и `dns_servers`; проверить, что при чистом DNS `snapshot`
-  не вызывался, а при stale DNS — вызывался и DNS сброшен (существующий
-  `cleanup_without_state_heals_stale_tunnel_dns` должен остаться зелёным).
 - L2 `#[cfg(windows)] live_snapshot_single_pass_matches_legacy` — без прав: имя интерфейса и DNS
   из однопроходного снимка совпадают с `capture_default_iface()`/`read_dns()`.
+- `cleanup_without_state_and_clean_dns_does_not_snapshot` перенесён в P2 (там же `dns_servers`).
 
-Коммит: `client: single-pass Windows snapshot; heal checks DNS before snapshotting`.
+Коммит: `client: single-pass Windows snapshot`.
 
 ---
 
@@ -371,8 +462,9 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
 ### Изменения
 
 - `crates/aetherlink-netstack/src/tun.rs`: `pub fn bringup_backoff(attempt: u32) -> Duration` —
-  расписание `50, 100, 200, 400, 800, 1000, 1000, 1000, 1000` мс (суммарный бюджет ≥ текущих ~5 с
-  сохраняется), `pub const BRINGUP_ATTEMPTS: u32 = 10`.
+  расписание `50, 100, 200, 400, 800, 1000, 1000, 1000, 1000` мс: 9 задержек между 10 попытками
+  (sleep только перед следующей попыткой, не после последней). Сумма 5.55 с ≥ текущих 5 с
+  (10 × 500 мс), `pub const BRINGUP_ATTEMPTS: u32 = 10`.
 - Применить в цикле переименования `open_windows` и в цикле `netsh` в `RealPlatform::tun_up`
   (заменить `sleep(500ms)`); число попыток писать в `timing`-лог (P1).
 
@@ -400,15 +492,19 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
   pub struct UpHooks<'a> {
       /// Опрашивается между шагами; Some(err) → немедленный откат и Err.
       pub abort: &'a dyn Fn() -> Option<ClientError>,
+      /// Блокирующе ждёт connect_any на шаге pin и возвращает фактический IP победителя.
+      pub pin_ip: &'a mut dyn FnMut() -> Result<Ipv4Addr>,
       /// Вызывается ровно один раз перед default_via_tun; Err → откат.
       pub before_default: &'a mut dyn FnMut() -> Result<()>,
   }
   ```
-  `up_with_server` без хуков = хуки-заглушки (поведение P2).
-- `Client::up_full`: после `resolve_server` запустить `std::thread::Builder::new().name("aether-connect")`
-  с `connect_to(addr, ...)`, результат — в `std::sync::mpsc` канал / `OnceLock`.
-  `abort` — `try_recv` ошибки (успех кэшируется), `before_default` — блокирующее ожидание
-  результата: Ok → сохранить туннель, Err → вернуть ошибку (up откатится).
+  `up_with_server` без хуков получает уже известный IP (поведение P2).
+- `Client::up_full`: после `prepare_connect` запустить
+  `std::thread::Builder::new().name("aether-connect")` с `connect_any(addrs, ...)`, результат
+  (победитель + туннель) — в `std::sync::mpsc` канал / `OnceLock`.
+  `abort` — `try_recv` ошибки (успех кэшируется), `pin_ip` — блокирующее ожидание победителя на
+  шаге pin (pin по-прежнему до `default_via_tun`), `before_default` — сохранить туннель или
+  вернуть ошибку (up откатится).
 - Все ветки ошибок: поток connect всегда join'ится (не оставлять висящий поток, держащий сокет);
   при откате up туннель дропается.
 - Почему ждать до `default_via_tun`: при ошибке AUTH трафик пользователя ни на миг не уходит в
@@ -430,6 +526,9 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
   `wait_with_output()` + та же проверка статуса/вывода, что в `run`.
 - `lifecycle`: журнал `Ipv6Block` → `begin` → `tun_up` → pin → direct → **`wait`** →
   `default_via_tun`. Ошибка `wait` → откат (реплей `Ipv6Block` идемпотентен: unblock по имени).
+- На любом in-process отказе между `begin` и `wait` сначала дождаться/убить дочерний PowerShell,
+  и только потом реплеить `Ipv6Block`: иначе процесс может создать правило **после** unblock и
+  оставить висячий фильтр.
 - Если процесс-хозяин упал между `begin` и `wait` — журнал уже содержит `Ipv6Block`,
   `cleanup` удалит правило, если оно успело создаться (поведение как сейчас).
 
@@ -471,89 +570,50 @@ L3 — 5 циклов up/down → в `Get-NetConnectionProfile`/реестре �
 - Безопасность: адаптер без сессии — «кабель отключён», маршрутов через него нет (они удаляются
   реплеем), DNS на нём не стоит. Проверить L3, что после down `route print -4` не содержит
   маршрутов с ifIndex адаптера.
-- `deploy/windows/uninstall.ps1`: после `cleanup` удалить адаптер
-  (`Get-NetAdapter -Name aether0 -ErrorAction SilentlyContinue` → удаление через `pnputil /remove-device`
-  по InstanceId, либо добавить в CLI команду `remove-adapter`, вызывающую `Adapter::open` + `delete`;
-  выбрать второе — без внешних утилит).
+- FFI: новый экспорт `aether_adapter_remove(name)` в `crates/aetherlink-ffi` (сигнатура `up_full` не
+  меняется), реализация — `wintun::Adapter::open` + `delete` в netstack; «not found» идемпотентен.
+  Контрактный тест — `crates/aetherlink-ffi/tests/ffi_surface.rs`; обновить
+  `scripts/check_thin_hosts.ps1` и раздел FFI-контракта `AGENT_INSTRUCTIONS.md` §3.
+- `dotnet/AetherLink.Client`: подкоманда `remove-adapter` → `aether_adapter_remove`; без внешних
+  утилит.
+- `deploy/windows/uninstall.ps1`: после `cleanup` вызвать `AetherLink.Client.exe <cfg>
+  remove-adapter` **до** удаления бинарников. `pnputil /remove-device` — только запасной путь,
+  если exe уже нет; InstanceId с фиксированным GUID предположительно `SWD\WINTUN\{GUID}`,
+  проверить L3.
+- Фаза включается флагом `full_tunnel.reuse_adapter` и может быть отложена: без флага адаптер
+  удаляется как сейчас, `remove-adapter` остаётся безопасной операцией.
 
-Коммиты: `netstack: fixed Wintun adapter GUID`, `client: opt-in Wintun adapter reuse across sessions`.
+Тесты: L1 — `aether_adapter_remove` открывает существующий адаптер и идемпотентен на
+несуществующем/повторном вызове; CLI — `remove-adapter` возвращает 0 и на отсутствующем адаптере;
+L3 — после `uninstall.ps1` адаптер отсутствует (`Get-NetAdapter aether0` пусто), повторный
+`remove-adapter` не падает. Профили/GUID проверяются в P8a.
+
+Коммиты: `netstack: fixed Wintun adapter GUID`, `client: opt-in Wintun adapter reuse across sessions`,
+`ffi: remove the Wintun adapter from the host`.
 
 ---
 
-## P9. IP Helper API вместо `route`/`netsh`/`ipconfig` (крупная, по подфазам)
+## P9. IP Helper API — вынесено в отдельный план
 
-**Делать только после P1–P8 и повторного замера.** Цель — убрать дочерние процессы из горячего
-пути и из `dns_split` (сейчас каждый новый RU-IP = `route.exe` в потоке pump, весь трафик ждёт).
+**Решение:** P9 не выполняется в рамках этого плана. После P1–P8 и отчёта по замерам создаётся
+`PLAN_IPHELPER_WINDOWS.md`; здесь остаются только направление и цели.
 
-Общее:
-- Зависимость: `windows-sys = { version = "0.61", features = ["Win32_Foundation",
-  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }`
-  в `[target.'cfg(windows)'.dependencies]` `aetherlink-client` (0.61.2 уже есть в `Cargo.lock`
-  транзитивно). Обновить и закоммитить `Cargo.lock` (§1.3).
-- Новый модуль `crates/aetherlink-client/src/platform/iphlp.rs`, `#![cfg(windows)]`, весь `unsafe`
-  локализован там, каждая `unsafe`-функция с комментарием `// SAFETY:`.
-- Политика: API — основной путь; при **неожиданной** ошибке API — однократный fallback на
-  текущую командную реализацию с `debug_log` (arg-билдеры и их тесты сохраняются). Fallback
-  удалить отдельной задачей после live-обкатки.
-- Формат `UpState`/`AppliedChange`/`Route { dest, via }` **не меняется**: строки `base/prefix` и
-  `via` как сейчас, чтобы старые state-файлы реплеились.
+Цели (в порядке подфаз):
+- **P9a. Чтение:** `GetIpForwardTable2`/`GetAdaptersAddresses` → snapshot, DNS, имя и GUID
+  default-интерфейса; сверить с текущими парсерами на L2.
+- **P9b. Маршруты:** `CreateIpForwardEntry2`/`DeleteIpForwardEntry2` для pin/direct, `/1` в TUN и
+  `add_runtime_direct` (`dns_split` перестаёт запускать `route.exe` в потоке pump).
+- **P9c. TUN:** `CreateUnicastIpAddressEntry` (`InterfaceLuid` из `adapter.get_luid()`),
+  `GetIpInterfaceEntry`/`SetIpInterfaceEntry` для метрики и MTU.
+- **P9d. DNS:** `SetInterfaceDnsSettings` с GUID интерфейса; fallback `netsh ... validate=no` (P3).
+- **P9e. IPv6 через WFP** — отдельное решение владельца (persistent vs dynamic session).
 
-### P9a. Чтение: snapshot через API
-
-- Маршруты: `GetIpForwardTable2(AF_INET)` → `Route { dest: "default" | "a.b.c.d/p", via }`
-  (on-link → IP интерфейса, как делает парсер). Сохранить `InterfaceIndex` default-маршрута
-  в `RealPlatform` (нужен P9b).
-- DNS и имя интерфейса: `GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS …)` →
-  `FriendlyName` (то, что принимает `netsh`), `AdapterName` (GUID, для P9d), DNS-серверы.
-- L2-тест: результат API совпадает с парсером `route print`/`ipconfig` на той же машине
-  (множества маршрутов default/pinned, DNS default-интерфейса, имя интерфейса).
-
-### P9b. Маршруты
-
-- `CreateIpForwardEntry2` / `DeleteIpForwardEntry2` с `InitializeIpForwardEntry`,
-  `Protocol = MIB_IPPROTO_NETMGMT`, `Metric = 0`, бесконечные lifetimes.
-  - pin/direct: `InterfaceIndex` = индекс физического default из P9a, `NextHop` = gateway;
-  - `/1` в TUN: `InterfaceIndex` = `tun_ifindex()` (это и есть «if N» из текущего кода).
-- `ERROR_OBJECT_ALREADY_EXISTS` при add → как `tolerate_exists`; `ERROR_NOT_FOUND` при delete →
-  Ok (заменяет перечитывание таблицы в `delete_route_if_present`).
-- `add_runtime_direct` (dns_split) переходит на API автоматически.
-- L1: чистая функция построения строки ключа `(dest_cidr, gateway, ifindex)` → поля структуры
-  (тестируется на Linux через промежуточный plain-struct). L2: add/delete недоступны без прав —
-  только L3.
-
-### P9c. Адрес/метрика/MTU TUN
-
-- `CreateUnicastIpAddressEntry` (`10.255.0.2/30`, `InterfaceLuid` адаптера — `adapter.get_luid()`),
-  `ERROR_OBJECT_ALREADY_EXISTS` → Ok.
-- `GetIpInterfaceEntry` → `UseAutomaticMetric = false`, `Metric = TUN_IFACE_METRIC`,
-  `NlMtu = clamp(mtu, 576, 1500)` → `SetIpInterfaceEntry`. Ошибки MTU — best-effort, как сейчас.
-- Шаг `admin=enabled` проверить замером: если `CreateUnicastIpAddressEntry` проходит на новом
-  адаптере без него — убрать; иначе оставить `netsh` только для enable.
-- Ожидание готовности интерфейса: ретраи по `bringup_backoff` на `ERROR_NOT_FOUND`
-  (или `NotifyIpInterfaceChange` — только если ретраев > 2 по замеру).
-
-### P9d. DNS
-
-- `SetInterfaceDnsSettings` (Windows 10 2004+/build 19041) с GUID физического интерфейса,
-  `DNS_SETTING_NAMESERVER`. На старших сборках/ошибке — fallback `netsh ... validate=no` (P3).
-- Restore — те же семантики, что сейчас (список captured серверов как static). Изменение
-  семантики DHCP — вне плана.
-
-### P9e. IPv6 block через WFP **[решение владельца]**
-
-- `FwpmEngineOpen0` + фильтры `FWPM_LAYER_ALE_AUTH_CONNECT_V6`/`ALE_AUTH_RECV_ACCEPT_V6`
-  action block; вариант dynamic-сессии (`FWPM_SESSION_FLAG_DYNAMIC`) снимает фильтры при
-  завершении процесса.
-- Компромисс для решения: dynamic-сессия = после краша процесса IPv6 разблокируется
-  автоматически (сейчас правило переживает краш до `cleanup`), но маршруты в мёртвый TUN тоже
-  остаются до `cleanup`, т.е. туннеля всё равно нет. Persistent-фильтр (не dynamic) сохраняет
-  текущую семантику и журналирование. Решение и обоснование — в DEC.
-- Проверка профилей брандмауэра (`AllowLocalFirewallRules`) в WFP-варианте неприменима — WFP
-  работает ниже Windows Firewall; зафиксировать это в DEC.
-
-Коммиты — по подфазе: `client: read Windows routes/DNS via IP Helper`, `client: routes via
-CreateIpForwardEntry2`, `client: TUN address/metric/MTU via IP Helper`, `client: DNS via
-SetInterfaceDnsSettings`, (`client: IPv6 block via WFP`).
+Ограничения, которые новый план обязан сохранить: формат `UpState`/`AppliedChange`/`Route
+{dest, via}` не меняется (старые state-файлы реплеятся); API — основной путь, fallback на команды
+— только на время live-обкатки; `unsafe` локализован в `platform/iphlp.rs` с `// SAFETY:`;
+`windows-sys 0.61` (0.61.2 уже в `Cargo.lock`) добавляется в `[target.'cfg(windows)'.dependencies]`
+`aetherlink-client`, `Cargo.toml`/`Cargo.lock` коммитятся в новом плане. `AGENT_INSTRUCTIONS.md` §3
+обновляется уже в P8b (новый экспорт `aether_adapter_remove`).
 
 ---
 
@@ -576,12 +636,17 @@ SetInterfaceDnsSettings`, (`client: IPv6 block via WFP`).
 ## Документация (по ходу фаз)
 
 - `docs/DECISIONS.md` → **DEC-026: Fast Windows bring-up** (контекст: таблица baseline; решения:
-  connect-first + единый resolve, `validate=no`, адресный lookup правила, однопроходный snapshot,
-  backoff, параллельность и точка синхронизации перед `default_via_tun`, стабильный GUID,
-  статус reuse/IP Helper/WFP; последствия; тесты). Дополнять по мере фаз, не плодить DEC на каждую.
+  connect-first + heal stale DNS до resolve + единый resolve, IPv4-only `connect_any` с общим
+  бюджетом и pin на выбранный IP, `attach_transport` без повторного резолва, `validate=no`,
+  адресный lookup правила, однопроходный snapshot, backoff, параллельность и точка синхронизации
+  перед `default_via_tun`, стабильный GUID, P8b через `aether_adapter_remove`; P9/WFP — отдельно;
+  последствия; тесты). Дополнять по мере фаз, не плодить DEC на каждую.
 - `docs/STATUS.md` → новая секция **Phase 25: Fast Windows connect (DEC-026)** с перечнем фаз,
-  тестов и L3-статуса (`done`/`PENDING`).
-- `docs/CONNECT_TIMING.md` → таблица замеров по фазам (§P1).
+  тестов и L3-статуса (`done`/`PENDING`); P9 — ссылка на `PLAN_IPHELPER_WINDOWS.md` (создаётся
+  после отчёта P1–P8).
+- `docs/CONNECT_TIMING.md` → таблица замеров по фазам и сценариям clean/stale (§P1), включая
+  фактическое число процессов.
+- `PLAN_IPHELPER_WINDOWS.md` → отдельный план P9 после отчёта P1–P8.
 - `docs/WINDOWS_GUI.md` → только если менялось видимое поведение (P8b конфиг, P10).
 - `README.md` — не трогать (по AGENT_INSTRUCTIONS README краткий).
 - В шапку этого файла по завершении добавить блок «Статус на <дата>» по образцу
@@ -595,13 +660,15 @@ SetInterfaceDnsSettings`, (`client: IPv6 block via WFP`).
 |---|---|---|
 | 1 | Обычный Connect, имя сервера, тёплый кэш | Up; T_up записан |
 | 2 | `ipconfig /flushdns` → Connect | Up (регрессия §0.2) |
-| 3 | Неверный PSK | Ошибка ≤ 1 с + RTT; система не тронута (адаптер, правило FW, маршруты, DNS) |
-| 4 | Black-hole сервер | Ошибка через ~10 с; система не тронута |
+| 2a | На адаптере `10.255.0.1`, state-файла нет | Up; резолв идёт после heal |
+| 2b | Две A-записи, первый IP недоступен | Up через второй; pin стоит на втором |
+| 3 | Неверный PSK | Ошибка ≤ 1 с + 3×RTT; система не тронута (адаптер, правило FW, маршруты, DNS) |
+| 4 | Black-hole сервер | Ошибка ≈10 с для одного адреса и ≤ 15 с для нескольких, не N × 10 с; система не тронута |
 | 5 | Kill GUI/CLI во время up (после `tun_up`) | Следующий Connect: self-heal/`StaleState` → retry → Up; сеть восстановлена |
 | 6 | Kill во время работы туннеля → `cleanup` | Маршруты, DNS, правило IPv6 восстановлены |
 | 7 | DNS-утечка при Up | DNS-запросы только через TUN (pcap на физическом адаптере: нет UDP/53 к провайдеру) |
 | 8 | IPv6 при Up | Исходящий IPv6 заблокирован |
-| 9 | RU-пресет: первая загрузка ya.ru / 10 RU-сайтов подряд | Нет заметных подвисаний; после P9b — route-шаги < 5 мс в логе |
+| 9 | RU-пресет: первая загрузка ya.ru / 10 RU-сайтов подряд | Нет заметных подвисаний; после `PLAN_IPHELPER_WINDOWS.md` (P9b) — route-шаги < 5 мс в логе |
 | 10 | 5× Connect/Disconnect подряд | Без деградации времени; GUID адаптера стабилен; профили сети не множатся |
 | 11 | Disconnect во время Connect (P7a) | Корректный откат, поток connect завершён, сеть восстановлена |
 | 12 | Логи (`AETHERLINK_DEBUG=1`, GUI-лог) | Нет PSK/ключей/nonce |
@@ -623,13 +690,14 @@ SetInterfaceDnsSettings`, (`client: IPv6 block via WFP`).
 
 ```text
 ## Отчёт: ускорение подключения Windows
-- Фазы выполнены: P0..Pn (пропущены: … — причина/замер)
-- Baseline T_up / T_fail:
+- Фазы выполнены: P0..P8 (P9 — отдельный `PLAN_IPHELPER_WINDOWS.md`; пропущены: … —
+  причина/замер)
+- Baseline T_up / T_fail (clean и stale):
 - Итог T_up / T_fail:
 - Таблица по шагам: docs/CONNECT_TIMING.md
 - Тесты: Rust N/N, .NET N/N, новые: …
 - L3-матрица: пункты done / PENDING
 - DEC-026: …
 - Отклонения от плана и почему:
-- Открытые вопросы к владельцу (P8b, P9e, P10):
+- Открытые вопросы к владельцу (P8b, P10; P9 — отдельный план):
 ```
