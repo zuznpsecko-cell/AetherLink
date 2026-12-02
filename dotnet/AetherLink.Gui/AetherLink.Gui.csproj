@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Brand icon: root icon.ico is copied here by scripts/sync_icons.ps1 so
+         the Avalonia asset and the exe icon share one file. -->
+    <ApplicationIcon>Assets\aetherlink.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

@@ -12,6 +12,8 @@
          Windows: place wintun.dll next to the exe (v2rayN-style). -->
     <SelfContained>true</SelfContained>
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <!-- Product icon (repo root). Ignored by the compiler for linux-x64. -->
+    <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
