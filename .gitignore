@@ -45,7 +45,9 @@ captures/
 configs/*.yaml
 !configs/*.example.yaml
 /server.yaml
-/client.yaml
+# Root-level live client profiles (`client.local.yaml`, `client.8443.yaml`, ...):
+# they carry the PSK, only `*.example.yaml` belongs in git.
+/client*.yaml
 
 # --- Crash-recovery / snapshot state ---
 state.json
@@ -70,6 +72,7 @@ state.json
 *.log
 
 # --- Live-run logs and batch outputs (never in git) ---
+/Upload * Diagnosis.txt
 *-debug.txt
 up-*.txt
 b-*.txt
