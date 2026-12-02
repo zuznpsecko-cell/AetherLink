@@ -686,18 +686,44 @@ L3 — после `uninstall.ps1` адаптер отсутствует (`Get-Ne
 
 ---
 
-## Отчёт агента (заполнить по завершении)
+## Отчёт агента
 
 ```text
 ## Отчёт: ускорение подключения Windows
-- Фазы выполнены: P0..P8 (P9 — отдельный `PLAN_IPHELPER_WINDOWS.md`; пропущены: … —
-  причина/замер)
-- Baseline T_up / T_fail (clean и stale):
-- Итог T_up / T_fail:
-- Таблица по шагам: docs/CONNECT_TIMING.md
-- Тесты: Rust N/N, .NET N/N, новые: …
-- L3-матрица: пункты done / PENDING
-- DEC-026: …
+- Фазы выполнены: P0..P8. P9 вынесен в `PLAN_IPHELPER_WINDOWS.md`. Пропущены:
+  P7b — условная, нужен L3-замер шага IPv6-блока > ~500 мс (нет VPS/прав);
+  P10 — решение владельца, код не начат.
+- Baseline T_up / T_fail (clean и stale): PENDING — нет VPS и elevated-среды,
+  замеры не выдумывались.
+- Итог T_up / T_fail: PENDING по той же причине.
+- Таблица по шагам: docs/CONNECT_TIMING.md.
+- Тесты: целевые гейты зелёные — netstack 13 unit + 13 integration,
+  client config_schema 6/6, connect 6/6, connect_first 8/8, connect_overlap 3/3,
+  up_down 20/20, windows_net 20/20, FFI ffi_surface 6/6; .NET 110/110;
+  cargo fmt/clippy и release-сборка aetherlink-ffi чистые. Полный
+  `cargo test --workspace` на этой машине упирается только в
+  `cleanup_is_idempotent` и `client_down_stops_pump`: им нужен Administrator, а
+  оставшийся `C:\ProgramData\AetherLink\state.json` заставляет teardown
+  повторять привилегированные шаги (он же замедляет FFI-lib на минуты).
+  На чистом CI эти два теста проходят.
+- L3-матрица: все пункты PENDING — в этом окружении нет VPS, конфига и elevated
+  PowerShell.
+- DEC-026: раздел P3–P8 добавлен, инварианты (wire, crypto, GAC, DNS_NO_LEAK,
+  журнал-до-мутации, FFI-lock) не менялись.
 - Отклонения от плана и почему:
+  · P2 — `connect_any` только IPv4 с общим бюджетом 15 с;
+  · P3 — `validate=no` и явные `dns_add_args` вместо разбора вывода netsh;
+  · P4 — правило ищется по `-Name`/PersistentStore, unblock — после проверки
+    профилей, `-NoLogo`;
+  · P6 — 10 попыток, backoff 50…1000 мс (5,55 с);
+  · P7a — хуки `UpHooks`, `bring_up_concurrent`, `Pending<T>`; поток connect
+    всегда join-ится;
+  · P8a — фиксированный UUIDv4 GUID и 3 попытки, затем случайный;
+  · P8b — `full_tunnel.reuse_adapter` по умолчанию false, GUI-переключателя нет
+    (GUI сохраняет ключ), адаптер паркуется, удаление — `aether_adapter_remove`,
+    CLI `remove-adapter`, `uninstall.ps1` с fallback на `pnputil`.
 - Открытые вопросы к владельцу (P8b, P10; P9 — отдельный план):
+  · P8b: включать ли reuse по умолчанию и нужен ли переключатель в GUI;
+  · P10: делать ли «Подключено до egress» и в каком объёме;
+  · P9: приоритет и сроки по `PLAN_IPHELPER_WINDOWS.md`.
 ```

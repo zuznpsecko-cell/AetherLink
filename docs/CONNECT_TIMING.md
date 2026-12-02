@@ -95,6 +95,8 @@ expected win is one create + friendly-name sync per reconnect; the L3 check is
 - `cargo test -p aetherlink-client --test connect_first`: 8/8.
 - `cargo test -p aetherlink-client --test connect`: 6/6.
 - `cargo test -p aetherlink-client --test up_down`: 20/20.
+- `dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release`: 110/110.
+- `cargo build --locked --release -p aetherlink-ffi`: ok.
 - Full `cargo test -p aetherlink-client` passes in this environment except
   `cleanup_is_idempotent` and `client_down_stops_pump`: both call the real
   `force_cleanup`/`down` against the machine's existing
