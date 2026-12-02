@@ -8,4 +8,9 @@
     <color name="widget_background">#F2F4FA</color>
     <color name="widget_text">#1B1D24</color>
     <color name="widget_text_secondary">#5B5F6E</color>
+
+    <!-- Round power toggle: gray while down, green while the tunnel is up. -->
+    <color name="widget_toggle_off_background">#9AA1B0</color>
+    <color name="widget_toggle_on_background">#22C55E</color>
+    <color name="widget_toggle_icon">#FFFFFF</color>
 </resources>

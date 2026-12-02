@@ -74,4 +74,5 @@
     <string name="widget_description">Кнопка VPN: включить или отключить последний профиль</string>
     <string name="widget_need_consent">Откройте AetherLink: нужно разрешение VPN</string>
     <string name="widget_bad_settings">Откройте AetherLink: проверьте настройки</string>
+    <string name="widget_disconnect_failed">Не удалось отключить VPN — откройте приложение</string>
 </resources>

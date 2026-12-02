@@ -6,14 +6,14 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.util.Log
 import android.widget.Toast
 
 /**
- * Home-screen widget: shows the active profile and the tunnel state, one
- * button toggles the connection with that profile (the last selected one,
- * DEC-013 — the service reads it from [ConfigStore] itself). The button
- * broadcasts [ACTION_TOGGLE] to this receiver; the system drives
- * [onUpdate] on placement and every 30 minutes.
+ * Home-screen widget: one power button toggles the connection with the last
+ * selected profile (DEC-013 — the service reads it from [ConfigStore]
+ * itself). The button broadcasts [ACTION_TOGGLE] to this receiver; the
+ * system drives [onUpdate] on placement and every 30 minutes.
  */
 class VpnWidgetProvider : AppWidgetProvider() {
 
@@ -75,9 +75,11 @@ class VpnWidgetProvider : AppWidgetProvider() {
     private fun stop(context: Context) {
         try {
             AetherVpnService.disconnect(context)
-        } catch (_: IllegalStateException) {
-            // Same restriction — and with no running service there is
-            // nothing left to stop.
+        } catch (e: IllegalStateException) {
+            // The system refused the command: surface it instead of leaving
+            // the green button silently doing nothing.
+            Log.w(TAG, "widget could not stop the tunnel", e)
+            Toast.makeText(context, R.string.widget_disconnect_failed, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -103,8 +105,8 @@ class VpnWidgetProvider : AppWidgetProvider() {
         /** Button press: the widget broadcasts it to this receiver. */
         const val ACTION_TOGGLE = "link.aether.client.WIDGET_TOGGLE"
 
+        private const val TAG = "AetherWidget"
         private const val TOGGLE_REQUEST = 10
-        private const val OPEN_BODY_REQUEST = 11
         private const val OPEN_AUTO_REQUEST = 12
 
         /** The button on every widget: toggles the tunnel. */
@@ -112,14 +114,6 @@ class VpnWidgetProvider : AppWidgetProvider() {
             context,
             TOGGLE_REQUEST,
             Intent(context, VpnWidgetProvider::class.java).setAction(ACTION_TOGGLE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-
-        /** Tapping the widget body opens the app (no auto-connect). */
-        fun openIntent(context: Context): PendingIntent = PendingIntent.getActivity(
-            context,
-            OPEN_BODY_REQUEST,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
     }

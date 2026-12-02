@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Descriptor of the home-screen widget (res/layout/vpn_widget.xml).
+<!-- Descriptor of the 1x1 home-screen widget (res/layout/vpn_widget.xml).
      updatePeriodMillis is the 30-minute floor: a safety net only, real
-     updates are pushed by VpnWidgetRenderer on state and profile changes. -->
+     updates are pushed by VpnWidgetRenderer on state changes. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
     android:initialLayout="@layout/vpn_widget"
-    android:minHeight="60dp"
-    android:minWidth="180dp"
+    android:minHeight="40dp"
+    android:minWidth="40dp"
     android:previewImage="@mipmap/ic_launcher"
-    android:resizeMode="horizontal|vertical"
+    android:previewLayout="@layout/vpn_widget"
+    android:resizeMode="none"
     android:targetCellHeight="1"
-    android:targetCellWidth="3"
+    android:targetCellWidth="1"
     android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen" />

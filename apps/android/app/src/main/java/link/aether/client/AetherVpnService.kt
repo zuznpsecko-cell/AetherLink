@@ -207,7 +207,17 @@ class AetherVpnService : VpnService() {
 
         fun disconnect(context: Context) {
             val intent = Intent(context, AetherVpnService::class.java).setAction(ACTION_DISCONNECT)
-            context.startForegroundService(intent)
+            try {
+                // The tunnel keeps the service in the foreground, so a plain
+                // start is allowed from the background. It also skips the
+                // Android 12+ foreground-service start check, which can refuse
+                // a widget press and used to leave Disconnect doing nothing.
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                // No running service to reuse (stale state): ask for a
+                // foreground start; it finds no session and stops at once.
+                context.startForegroundService(intent)
+            }
         }
     }
 }
