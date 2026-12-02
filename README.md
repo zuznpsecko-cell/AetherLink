@@ -54,8 +54,11 @@ allowlist). Connection settings are kept as named profiles (add, rename,
 delete, import from a `.aether` file as a new profile, export), mirroring the
 desktop GUI (DEC-013); the app selection is shared across profiles. The VPN
 runs as a foreground service; a dead pump tears the
-tunnel down instead of black-holing traffic. Thin host: no crypto or frame
-parsing in Kotlin.
+tunnel down instead of black-holing traffic. A home-screen widget shows the
+active profile and tunnel state behind one button that toggles the
+connection with the last selected profile; if the VPN consent is still
+missing (or the settings do not validate), the widget opens the app with a
+pending Connect instead. Thin host: no crypto or frame parsing in Kotlin.
 
 ```powershell
 .\scripts\build_android.ps1        # cargo-ndk for 3 ABIs + assembleDebug

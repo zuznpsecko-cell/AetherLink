@@ -51,6 +51,22 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
         </service>
+
+        <!-- Home-screen widget. exported=false: APPWIDGET_UPDATE is sent by
+             system_server (which bypasses the export check) and the toggle
+             broadcast comes from our own PendingIntent, so no other app can
+             press the button. -->
+        <receiver
+            android:name=".VpnWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="link.aether.client.WIDGET_TOGGLE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vpn_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

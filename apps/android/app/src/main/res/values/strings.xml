@@ -70,4 +70,8 @@
     <string name="channel_name">VPN</string>
     <string name="notif_connecting">Подключение…</string>
     <string name="notif_connected">Подключено к %1$s</string>
+
+    <string name="widget_description">Кнопка VPN: включить или отключить последний профиль</string>
+    <string name="widget_need_consent">Откройте AetherLink: нужно разрешение VPN</string>
+    <string name="widget_bad_settings">Откройте AetherLink: проверьте настройки</string>
 </resources>
