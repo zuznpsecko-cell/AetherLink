@@ -471,7 +471,7 @@ pub fn ipv6_block_args() -> Vec<String> {
     let script = r#"$ErrorActionPreference = 'Stop';
 $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore);
 if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' }).Count -ne 0) { throw 'Windows Firewall profiles must be enabled and allow local rules' }
-if (Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object Name -eq 'AetherLink-Block-IPv6') { throw 'AetherLink IPv6 rule already exists; run cleanup' }
+if (Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction SilentlyContinue) { throw 'AetherLink IPv6 rule already exists; run cleanup' }
 $specs = @('::/1,8000::/1', '::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', '::/0')
 $failures = @()
 $created = $false
@@ -482,7 +482,7 @@ foreach ($spec in $specs) {
     break
   } catch {
     $failures += "$spec => $($_.Exception.Message)"
-    Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Where-Object Name -eq 'AetherLink-Block-IPv6' | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
   }
 }
 if (-not $created) { throw "IPv6 block rule could not be created: $($failures -join ' | ')" }
@@ -491,6 +491,7 @@ if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'IPv6 rule is
     vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),
+        "-NoLogo".into(),
         "-Command".into(),
         script.into(),
     ]
@@ -500,11 +501,15 @@ if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'IPv6 rule is
 #[must_use]
 pub fn ipv6_unblock_args() -> Vec<String> {
     let script = r#"$ErrorActionPreference = 'Stop';
-$rule = Get-NetFirewallRule -PolicyStore PersistentStore -ErrorAction Stop | Where-Object Name -eq 'AetherLink-Block-IPv6';
+# Fail loudly when the firewall service is unreachable, so `down` never drops
+# the journal with an Ipv6Block that was not actually removed.
+Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Out-Null;
+$rule = Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction Stop;
 if ($rule) { $rule | Remove-NetFirewallRule -ErrorAction Stop }"#;
     vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),
+        "-NoLogo".into(),
         "-Command".into(),
         script.into(),
     ]

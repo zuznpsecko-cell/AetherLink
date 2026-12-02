@@ -379,6 +379,14 @@ fn ipv6_firewall_rule_is_owned_verified_and_removed() {
     assert!(add.contains("AllowLocalFirewallRules"));
     assert!(remove.contains("AetherLink-Block-IPv6"));
     assert!(remove.contains("Remove-NetFirewallRule"));
+    // The rule is looked up by name: no full `Get-NetFirewallRule` scan and
+    // no `Where-Object` per-rule filter on the hot path.
+    assert!(!add.contains("Where-Object Name -eq"));
+    assert!(!remove.contains("Where-Object Name -eq"));
+    assert!(add.contains("-Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore"));
+    // Unblock must prove the firewall is reachable before claiming success.
+    assert!(remove.contains("Get-NetFirewallProfile"));
+    assert!(add.contains("-NoLogo"));
 }
 
 #[test]
