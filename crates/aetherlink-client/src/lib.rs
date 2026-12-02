@@ -7,6 +7,7 @@ pub mod android_plan;
 pub mod cleanup;
 pub mod config;
 pub mod dns;
+pub mod dns_split;
 pub mod lifecycle;
 pub mod platform;
 pub mod pump;
@@ -182,11 +183,27 @@ impl Client {
             reconnect_cfg.server_addr = peer.to_string();
         }
         let opts = threads::TlsPumpOptions::from_config(&self.config);
-        let handle = threads::spawn_pump_tls_with(
+        // Domain rules and the RU preset need the DNS split; without a
+        // captured physical gateway we would have nowhere to route direct,
+        // so the tunnel stays fail-closed for those names instead.
+        let router = if self.config.ru_preset || self.config.rules.has_domain_rules() {
+            self.platform.up_gateway().map(|gateway| {
+                let state_path = platform::Platform::state_path(&self.platform);
+                Arc::new(dns_split::DirectRouter::new(
+                    self.config.rules.clone(),
+                    self.config.ru_preset,
+                    Arc::new(dns_split::WindowsRouteSink::new(gateway, state_path)),
+                ))
+            })
+        } else {
+            None
+        };
+        let handle = threads::spawn_pump_tls_with_router(
             tun,
             tunnel,
             opts,
             Some(move || lifecycle::connect(&reconnect_cfg, verifier.clone())),
+            router,
         )
         .map_err(|e| ClientError::PlatformError(format!("tls pump spawn: {e}")))?;
         self.pump = Some(handle);

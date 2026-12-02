@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aetherlink_frame::codec::FrameHeader;
@@ -17,8 +18,9 @@ use aetherlink_netstack::smoltcp_wrapper::{
     ParsedPayload,
 };
 use aetherlink_netstack::tun::TunPackets;
-use aetherlink_protocol::FrameType;
+use aetherlink_protocol::{FrameType, VIRTUAL_DNS_PORT};
 
+use crate::dns_split::DirectRouter;
 use crate::{ClientError, Result};
 
 /// One tracked flow (client side of the 5-tuple).
@@ -180,6 +182,9 @@ pub struct DataPump {
     ack_pending: Vec<FlowKey>,
     /// Flows held back at zero window; reopened as soon as buffer room returns.
     throttled: Vec<FlowKey>,
+    /// Optional lazy DNS split (domain rules / RU preset): observes DNS
+    /// answers before they reach TUN and installs direct host routes.
+    router: Option<Arc<DirectRouter>>,
 }
 
 impl DataPump {
@@ -206,6 +211,7 @@ impl DataPump {
             in_flight: VecDeque::new(),
             ack_pending: Vec::new(),
             throttled: Vec::new(),
+            router: None,
         }
     }
 
@@ -215,6 +221,18 @@ impl DataPump {
     /// keeps learning 5-tuples from TUN packets as usual.
     #[must_use]
     pub fn with_mux(mux: MuxManager, tx: [u8; 32], rx: [u8; 32], pad_multiple: usize) -> Self {
+        Self::with_mux_router(mux, tx, rx, pad_multiple, None)
+    }
+
+    /// [`Self::with_mux`] plus a lazy DNS split for domain rules / RU preset.
+    #[must_use]
+    pub fn with_mux_router(
+        mux: MuxManager,
+        tx: [u8; 32],
+        rx: [u8; 32],
+        pad_multiple: usize,
+        router: Option<Arc<DirectRouter>>,
+    ) -> Self {
         Self {
             mux,
             tx,
@@ -229,6 +247,7 @@ impl DataPump {
             in_flight: VecDeque::new(),
             ack_pending: Vec::new(),
             throttled: Vec::new(),
+            router,
         }
     }
 
@@ -1047,6 +1066,13 @@ impl DataPump {
                     flow.client_port,
                     &payload,
                 );
+                // The answer reaches TUN only after the split had a chance to
+                // install the direct route for the addresses it carries.
+                if flow.server_port == VIRTUAL_DNS_PORT {
+                    if let Some(router) = &self.router {
+                        router.observe_dns(&payload);
+                    }
+                }
                 tun.send_packet(&pkt)?;
                 Ok(())
             }

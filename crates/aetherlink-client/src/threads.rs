@@ -23,6 +23,7 @@ use aetherlink_mux::manager::SealedFrame;
 use aetherlink_netstack::tun::TunPackets;
 use aetherlink_protocol::FrameType;
 
+use crate::dns_split::DirectRouter;
 use crate::lifecycle::ConnectedTunnel;
 use crate::pump::DataPump;
 
@@ -545,6 +546,24 @@ where
     T: TunPackets + Send + 'static,
     R: Fn() -> crate::Result<ConnectedTunnel> + Send + 'static,
 {
+    spawn_pump_tls_with_router(tun, tunnel, opts, reconnect, None)
+}
+
+/// [`spawn_pump_tls_with`] plus a lazy DNS split for domain rules / RU preset.
+///
+/// The router observes DNS answers inside the pump; it survives transparent
+/// transport reconnects and keeps its route/name caches for the whole session.
+pub fn spawn_pump_tls_with_router<T, R>(
+    tun: Arc<Mutex<T>>,
+    tunnel: ConnectedTunnel,
+    opts: TlsPumpOptions,
+    reconnect: Option<R>,
+    router: Option<Arc<DirectRouter>>,
+) -> std::io::Result<PumpHandle>
+where
+    T: TunPackets + Send + 'static,
+    R: Fn() -> crate::Result<ConnectedTunnel> + Send + 'static,
+{
     use std::io::ErrorKind;
 
     let TlsPumpOptions { pad, keepalive } = opts;
@@ -576,7 +595,13 @@ where
             }
         };
 
-        let mut pump = DataPump::with_mux(sess.mux, *sess.keys.tx_key(), *sess.keys.rx_key(), pad);
+        let mut pump = DataPump::with_mux_router(
+            sess.mux,
+            *sess.keys.tx_key(),
+            *sess.keys.rx_key(),
+            pad,
+            router,
+        );
         let mut outbox: VecDeque<SealedFrame> = VecDeque::with_capacity(TLS_OUTBOX_MAX);
         let mut tx_buf = BytesMut::with_capacity(TLS_BATCH_BYTES + 2048);
         let mut rx_buf = BytesMut::with_capacity(65536);

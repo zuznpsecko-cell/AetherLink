@@ -29,6 +29,9 @@ full_tunnel:
 
 routing:
   default_action: tunnel
+  # Built-in bypass sets (Windows desktop). `ru`: Russian domain suffixes
+  # and RIR-allocated Russian IPv4 ranges go direct, lazily, from DNS answers.
+  presets: []
   rules: []
 
 # Android only:

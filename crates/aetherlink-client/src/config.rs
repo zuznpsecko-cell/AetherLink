@@ -32,6 +32,9 @@ pub struct ClientConfig {
     pub dns_mode: String,
     /// Routing rules (default LAN rules included).
     pub rules: Ruleset,
+    /// Built-in `ru` bypass preset: Russian suffixes and RIR allocations are
+    /// resolved through the tunnel and then routed direct by `/32`.
+    pub ru_preset: bool,
     /// Inline PEM CA for Android: the app cannot read the system trust store.
     pub tls_ca_pem: Option<String>,
     /// Android per-app / per-destination split selection.
@@ -151,8 +154,8 @@ impl ClientConfig {
             .unwrap_or(1400) as u32;
         let mut rules =
             Ruleset::with_private_lan_direct(get_bool(full, "include_private_lan_direct", true));
-        if let Some(rule_docs) = doc
-            .get("routing")
+        let routing = doc.get("routing");
+        if let Some(rule_docs) = routing
             .and_then(|r| r.get("rules"))
             .and_then(serde_json::Value::as_array)
         {
@@ -160,6 +163,7 @@ impl ClientConfig {
                 parse_rule(&mut rules, rule_doc)?;
             }
         }
+        let ru_preset = parse_presets(routing)?;
         let android = parse_android(doc.get("android"), rules.include_private_lan_direct)?;
         Ok(ClientConfig {
             server_addr,
@@ -176,9 +180,37 @@ impl ClientConfig {
             android_split: android.0,
             android_lan_direct: android.1,
             rules,
+            ru_preset,
         })
     }
 } // impl ClientConfig
+
+/// `routing.presets`: built-in bypass sets, validated by name.
+fn parse_presets(routing: Option<&serde_json::Value>) -> Result<bool> {
+    let Some(presets) = routing.and_then(|r| r.get("presets")) else {
+        return Ok(false);
+    };
+    let presets = presets
+        .as_array()
+        .ok_or_else(|| ClientError::ConfigError("routing.presets must be an array".to_string()))?;
+    let mut ru = false;
+    for preset in presets {
+        match preset.as_str() {
+            Some("ru") => ru = true,
+            Some(other) => {
+                return Err(ClientError::ConfigError(format!(
+                    "unknown routing preset {other:?} (known: ru)"
+                )));
+            }
+            None => {
+                return Err(ClientError::ConfigError(
+                    "routing.presets must contain strings".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(ru)
+}
 
 /// Optional `client.tls.ca_pem`: validated as PEM, kept verbatim.
 fn parse_tls_ca(tls: Option<&serde_json::Value>) -> Result<Option<String>> {

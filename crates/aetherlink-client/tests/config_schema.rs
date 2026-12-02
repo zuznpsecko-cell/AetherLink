@@ -54,6 +54,24 @@ fn nested_file_inherits_root_routing_and_tunnel() {
     assert!(cfg.rules.rules().iter().any(|r| r.name == "up1"));
 }
 
+#[test]
+fn routing_presets_are_validated_by_name() {
+    let parse = |presets: serde_json::Value| {
+        aetherlink_client::config::ClientConfig::parse(&serde_json::json!({
+            "client": {"server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!"},
+            "routing": {"presets": presets}
+        }))
+    };
+    // Given: no presets -> off; `ru` -> on.
+    assert!(!parse(serde_json::json!([])).expect("empty").ru_preset);
+    assert!(parse(serde_json::json!(["ru"])).expect("ru").ru_preset);
+    // Unknown or non-string presets fail closed at the boundary.
+    let err = parse(serde_json::json!(["xx"])).expect_err("unknown preset");
+    assert!(err.to_string().contains("unknown routing preset"), "{err}");
+    assert!(parse(serde_json::json!([7])).is_err());
+    assert!(parse(serde_json::json!("ru")).is_err());
+}
+
 /// The PSK is the only secret behind auth and the session keys: anything
 /// under `MIN_PSK_LEN` bytes is refused at parse time. Length is measured in
 /// bytes (what HMAC/HKDF consume), not characters.

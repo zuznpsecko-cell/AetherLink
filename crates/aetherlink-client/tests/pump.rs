@@ -7,8 +7,12 @@
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
 
+use aetherlink_client::dns_split::{DirectRouter, HostRouteSink};
 use aetherlink_client::pump::DataPump;
+use aetherlink_client::routing::Ruleset;
+use aetherlink_client::Result;
 use aetherlink_frame::codec::FrameHeader;
 use aetherlink_mux::manager::MuxManager;
 use aetherlink_netstack::smoltcp_wrapper::{build_tcp_packet, build_udp_packet};
@@ -266,6 +270,57 @@ fn mux_datagram_becomes_udp_packet_in_tun() {
     let dgram = parsed.udp().expect("udp");
     assert_eq!(dgram.dst_port, 53001);
     assert_eq!(dgram.payload, answer);
+}
+
+#[test]
+fn dns_answer_installs_direct_route_before_tun() {
+    // Given: an RU-preset router attached to the pump.
+    #[derive(Default)]
+    struct RecordingSink(Mutex<Vec<Ipv4Addr>>);
+    impl HostRouteSink for RecordingSink {
+        fn add_direct(&self, ip: Ipv4Addr) -> Result<()> {
+            self.0.lock().unwrap().push(ip);
+            Ok(())
+        }
+    }
+    let sink = Arc::new(RecordingSink::default());
+    let router = Arc::new(DirectRouter::new(
+        Ruleset::new(),
+        true,
+        Arc::clone(&sink) as Arc<dyn HostRouteSink>,
+    ));
+    let mut pump = DataPump::with_mux_router(MuxManager::new(), KEY, KEY, PAD, Some(router));
+
+    // A DNS query for `yandex.ru` opens the UDP flow toward the resolver.
+    let query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    let udp = build_udp_packet(CLIENT_IP, DNS_UPSTREAM, 53002, 53, &query);
+    let mut tun = FakeTun::with_packets(vec![udp]);
+    let id = pump.poll_once(&mut tun).expect("poll")[0].header.stream_id;
+
+    // When: the answer (an A record in the RU list) arrives via the mux.
+    let mut answer = Vec::new();
+    answer.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+    for label in [&b"yandex"[..], &b"ru"[..]] {
+        answer.push(label.len() as u8);
+        answer.extend_from_slice(label);
+    }
+    answer.push(0);
+    answer.extend_from_slice(&[0, 1, 0, 1]);
+    answer.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+    answer.extend_from_slice(&[77, 88, 8, 8]);
+    let mut peer = MuxManager::new();
+    peer.register_inbound(id, &DNS_UPSTREAM.to_string(), 53, true)
+        .expect("register");
+    let sealed = peer.seal_datagram(&KEY, id, &answer, PAD).expect("seal");
+    pump.receive_mux(&sealed.header, &sealed.ciphertext, &mut tun)
+        .expect("inject");
+
+    // Then: the /32 was installed and the answer still reached TUN.
+    assert_eq!(
+        sink.0.lock().unwrap().as_slice(),
+        [Ipv4Addr::new(77, 88, 8, 8)]
+    );
+    assert_eq!(tun.outbound.len(), 1);
 }
 
 #[test]

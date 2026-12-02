@@ -166,6 +166,9 @@ pub struct RealPlatform {
     /// wintun session and the device goes dark, so it must outlive `up`).
     /// Shared (`Arc<Mutex>`) so pump threads can borrow it after attach.
     tun: Option<Arc<Mutex<aetherlink_netstack::tun::TunInterface>>>,
+    /// Physical gateway captured at snapshot time; the sink for lazy
+    /// domain-direct `/32` routes installed by the DNS split.
+    up_gateway: Option<Ipv4Addr>,
 }
 
 impl RealPlatform {
@@ -220,6 +223,41 @@ fn run(prog: &str, args: &[String]) -> Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Install one lazy domain-direct `/32` route and journal it for cleanup.
+///
+/// The DNS split runs inside the pump thread after `up` has already written
+/// the initial recovery log, so the new route is appended to that same file:
+/// `down`/`force_cleanup` replay it like any bring-up direct route.
+#[cfg(windows)]
+pub(crate) fn add_runtime_direct(
+    ip: Ipv4Addr,
+    via: Ipv4Addr,
+    state_path: &std::path::Path,
+) -> Result<()> {
+    use aetherlink_netstack::tun::{AppliedChange, UpState};
+
+    let dest = format!("{ip}/32");
+    let args = windows::route_add_args(&dest, &via.to_string())?;
+    tolerate_exists(run("route", &args), &format!("split {dest}"))?;
+    match UpState::load(state_path) {
+        Ok(mut state) => {
+            let entry = AppliedChange::DirectRoute(dest);
+            if !state.applied.contains(&entry) {
+                state.applied.push(entry);
+                state.save(state_path).map_err(ClientError::from)?;
+            }
+        }
+        Err(e) => {
+            // The route is live but not replayable; never fail the DNS path
+            // for a missing journal, just make the degradation visible.
+            aetherlink_netstack::debug_log(&format!(
+                "dns-split: no state file to journal {ip}/32: {e}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 // Route deletion is idempotent: a previous cleanup may have removed a row
@@ -283,6 +321,15 @@ impl RealPlatform {
         self.tun.clone()
     }
 
+    /// Physical gateway captured by the last successful `snapshot`.
+    ///
+    /// `None` before `up` (or when the machine had no default route), which
+    /// disables lazy domain-direct routes instead of guessing a gateway.
+    #[must_use]
+    pub fn up_gateway(&self) -> Option<Ipv4Addr> {
+        self.up_gateway
+    }
+
     /// Drop the held TUN device, deleting the adapter when we are its last
     /// owner (pump stopped beforehand in the normal path; a shared handle
     /// just ends our ownership and reports it).
@@ -333,10 +380,12 @@ impl Platform for RealPlatform {
         let iface = Self::capture_default_iface()?;
         aetherlink_netstack::debug_log(&format!("snapshot: default_iface={iface} dns={dns:?}"));
         self.default_iface = Some(iface);
-        Ok(Snapshot {
+        let snapshot = Snapshot {
             routes: table.routes,
             dns_servers: dns,
-        })
+        };
+        self.up_gateway = previous_gateway(&snapshot);
+        Ok(snapshot)
     }
     fn block_ipv6(&mut self) -> Result<()> {
         if !cfg!(windows) {

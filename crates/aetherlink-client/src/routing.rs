@@ -296,9 +296,22 @@ impl Ruleset {
         }
     }
 
-    /// Match `host` (IP literal or DNS name) to an action.
+    /// Whether any rule matches domains/suffixes (the DNS split needs them).
     #[must_use]
-    pub fn match_action(&self, host: &str) -> Action {
+    pub fn has_domain_rules(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.action == Action::Direct
+                && matches!(rule.matcher, Matcher::Domain(_) | Matcher::Suffix(_))
+        })
+    }
+
+    /// Match `host` (IP literal or DNS name) against explicit rules only.
+    ///
+    /// `None` means no rule matched: callers that need to tell an explicit
+    /// `tunnel` rule from the default action (DNS split must not apply the
+    /// RU fallback under an explicit tunnel match) use this directly.
+    #[must_use]
+    pub fn match_rule(&self, host: &str) -> Option<Action> {
         let mut best: Option<(&Rule, usize)> = None;
         let is_ip = host.parse::<Ipv4Addr>();
         for rule in &self.rules {
@@ -324,8 +337,14 @@ impl Ruleset {
                 best = Some((rule, spec));
             }
         }
-        if let Some((rule, _)) = best {
-            return rule.action;
+        best.map(|(rule, _)| rule.action)
+    }
+
+    /// Match `host` (IP literal or DNS name) to an action.
+    #[must_use]
+    pub fn match_action(&self, host: &str) -> Action {
+        if let Some(action) = self.match_rule(host) {
+            return action;
         }
         // LAN-direct default for IP literals when enabled.
         if self.include_private_lan_direct {
