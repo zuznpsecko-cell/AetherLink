@@ -5,6 +5,7 @@
 //! logic level. Platform application (routes, NRPT, resolv.conf,
 //! VpnService) lands in the platform task; these tests pin the policy.
 
+use aetherlink_client::config::ClientConfig;
 use aetherlink_client::platform::FakePlatform;
 use aetherlink_client::{cleanup, dns, lifecycle, routing};
 
@@ -124,4 +125,22 @@ fn cleanup_is_idempotent() {
     // Then: both succeed, network+DNS restore never fails the caller
     cleanup::force_cleanup().expect("first cleanup");
     cleanup::force_cleanup().expect("second cleanup");
+}
+
+#[test]
+fn attach_transport_without_up_returns_up_first() {
+    // Given: a fresh client that was never brought up (no selected address)
+    let cfg = ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443",
+        "psk": "test-psk-32-bytes-long-exactly!!",
+        "dns_mode": "tunnel",
+    }))
+    .expect("cfg");
+    let mut client = aetherlink_client::Client::new_config(cfg);
+    // When: attaching the transport → Then: it refuses before any network
+    // call, with the "up first" hint.
+    let err = client
+        .attach_transport(None)
+        .expect_err("attach without up must fail");
+    assert!(err.to_string().contains("up first"), "{err}");
 }

@@ -124,8 +124,13 @@ fn desktop_cleanup_heals_stale_dns_without_a_state_file() {
     force_cleanup_for_with(HostKind::Desktop, &mut platform, &path).expect("desktop cleanup");
 
     assert!(
-        platform.call_log().iter().any(|c| c == "snapshot"),
-        "desktop cleanup inspects DNS when nothing is left to replay: {:?}",
+        platform.call_log().iter().any(|c| c == "dns_servers"),
+        "desktop cleanup reads DNS (without a snapshot) when nothing is left to replay: {:?}",
+        platform.call_log()
+    );
+    assert!(
+        !platform.call_log().iter().any(|c| c == "snapshot"),
+        "the heal path must not capture routes: {:?}",
         platform.call_log()
     );
     assert_eq!(

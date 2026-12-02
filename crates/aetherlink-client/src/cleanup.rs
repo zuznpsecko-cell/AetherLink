@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use aetherlink_netstack::tun::{Snapshot, UpState};
+use aetherlink_netstack::tun::UpState;
 
 use crate::platform::{Platform, RealPlatform};
 use crate::Result;
@@ -53,10 +53,12 @@ pub fn force_cleanup_for(kind: HostKind) -> Result<()> {
 /// replayed, so without this every later `up` fails with "run down/cleanup
 /// first" while `cleanup` is a no-op — a permanent wedge.
 pub fn heal_stale_dns(platform: &mut dyn Platform) -> bool {
-    let Ok(snap) = platform.snapshot() else {
+    // DNS only: no route capture (no `route print`), so the heal path stays
+    // cheap and does not look like an up-time snapshot.
+    let Ok(servers) = platform.dns_servers() else {
         return false;
     };
-    if !snapshot_has_tunnel_dns(&snap) {
+    if !dns_has_tunnel_dns(&servers) {
         return false;
     }
     let iface = platform.captured_iface().unwrap_or_default();
@@ -77,9 +79,9 @@ pub fn heal_stale_dns(platform: &mut dyn Platform) -> bool {
     }
 }
 
-/// True when a snapshot still carries our virtual resolver.
-fn snapshot_has_tunnel_dns(snap: &Snapshot) -> bool {
-    snap.dns_servers
+/// True when the adapter still carries our virtual resolver.
+fn dns_has_tunnel_dns(servers: &[String]) -> bool {
+    servers
         .iter()
         .any(|s| s == &crate::lifecycle::VIRTUAL_DNS_IP.to_string())
 }

@@ -210,3 +210,78 @@ fn connections_get_isolated_keys() {
     drop(up1);
     drop(up2);
 }
+
+#[test]
+fn connect_to_uses_given_addr_without_dns() {
+    // Given: a TLS server on loopback and a config whose name cannot resolve
+    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
+    let chain = vec![rustls::pki_types::CertificateDer::from(
+        key.cert.der().to_vec(),
+    )];
+    let key_der = key.key_pair.serialize_der();
+    let server_cfg =
+        Arc::new(aetherlink_core::tls::server_config(chain, &key_der).expect("server cfg"));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let cache = NonceCache::new();
+    let server = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let mut stream = aetherlink_core::tls::accept_tls(sock, &server_cfg).expect("server tls");
+        let _sess =
+            aetherlink_core::session::handshake_server(&mut stream, PSK, &cache).expect("hs");
+    });
+
+    // When: connect_to is given the loopback address explicitly
+    let tunnel = lifecycle::connect_to(
+        addr,
+        &test_config("does-not-resolve.invalid:443"),
+        Some(Arc::new(AcceptAll)),
+        std::time::Duration::from_secs(5),
+        None,
+    )
+    .expect("connect_to must not re-resolve the config name");
+
+    // Then: the tunnel is live and the server handshake completed.
+    assert_eq!(tunnel.stream.sock.peer_addr().expect("peer"), addr);
+    drop(tunnel);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn connect_any_returns_the_winning_address() {
+    // Given: a live TLS server, then a dead address (different port)
+    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
+    let chain = vec![rustls::pki_types::CertificateDer::from(
+        key.cert.der().to_vec(),
+    )];
+    let key_der = key.key_pair.serialize_der();
+    let server_cfg =
+        Arc::new(aetherlink_core::tls::server_config(chain, &key_der).expect("server cfg"));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let live = listener.local_addr().expect("addr");
+    let probe = TcpListener::bind("127.0.0.1:0").expect("bind probe");
+    let dead = probe.local_addr().expect("addr");
+    drop(probe);
+    assert_ne!(dead, live);
+    let cache = NonceCache::new();
+    let server = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let mut stream = aetherlink_core::tls::accept_tls(sock, &server_cfg).expect("server tls");
+        let _sess =
+            aetherlink_core::session::handshake_server(&mut stream, PSK, &cache).expect("hs");
+    });
+
+    // When: the first address is refused, the second listens
+    let (addr, _tunnel) = lifecycle::connect_any(
+        &[dead, live],
+        &test_config("example.com:443"),
+        Some(Arc::new(AcceptAll)),
+        std::time::Duration::from_secs(10),
+    )
+    .expect("second address must win");
+
+    // Then: the reported address is the one that actually answered.
+    assert_eq!(addr, live);
+    drop(_tunnel);
+    server.join().expect("server thread");
+}

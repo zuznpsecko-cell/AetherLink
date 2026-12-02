@@ -14,7 +14,7 @@ pub mod pump;
 pub mod routing;
 pub mod threads;
 
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use aetherlink_core::CoreError;
@@ -72,6 +72,9 @@ pub struct Client {
     /// Android: transport connected by `android_connect`, parked until the
     /// host detaches the `establish()` fd and calls `android_attach_tun_with`.
     pending: Option<lifecycle::ConnectedTunnel>,
+    /// Server address pinned by `up`/`up_full`; `attach_transport` reuses it
+    /// instead of resolving again (the pin route is on this exact address).
+    selected_server_addr: Option<SocketAddr>,
 }
 
 impl Client {
@@ -83,6 +86,7 @@ impl Client {
             pump: None,
             platform: platform::RealPlatform::new(),
             pending: None,
+            selected_server_addr: None,
         })
     }
 
@@ -95,6 +99,7 @@ impl Client {
             pump: None,
             platform: platform::RealPlatform::new(),
             pending: None,
+            selected_server_addr: None,
         }
     }
 
@@ -103,7 +108,8 @@ impl Client {
         if self.up {
             return Ok(());
         }
-        lifecycle::up(&mut self.platform, &self.config)?;
+        let addr = lifecycle::up_with_addr(&mut self.platform, &self.config)?;
+        self.selected_server_addr = Some(addr);
         self.up = true;
         Ok(())
     }
@@ -113,7 +119,8 @@ impl Client {
         if self.up {
             return Ok(());
         }
-        lifecycle::up(platform, &self.config)?;
+        let addr = lifecycle::up_with_addr(platform, &self.config)?;
+        self.selected_server_addr = Some(addr);
         self.up = true;
         Ok(())
     }
@@ -123,6 +130,7 @@ impl Client {
         self.stop_pump();
         lifecycle::down(&mut self.platform)?;
         self.up = false;
+        self.selected_server_addr = None;
         Ok(())
     }
 
@@ -160,14 +168,39 @@ impl Client {
 
     /// Attach the live transport: connect (TLS+AUTH) and pump TUN<->session.
     ///
-    /// Requires a prior `up()` holding the TUN handle. Fails closed (no
-    /// bytes move) when the server is unreachable or AUTH rejects us.
-    /// Installs transparent transport auto-reconnect pinned to the already
-    /// resolved server `SocketAddr` + `outer_sni` so middlebox/DPI `TCP RST`
-    /// drops (`WSAECONNRESET 10054`) or brief network blips heal in ~150ms
-    /// without dropping Wintun, routes, or DNS or deadlocking on tunnel DNS.
+    /// Legacy path: requires a prior `up`, which records the selected server
+    /// address. Reconnects to that exact address with [`lifecycle::connect_to`]
+    /// instead of resolving again (the pin route is on that address). The main
+    /// host path is [`Client::up_full`], which connects before any mutation.
     pub fn attach_transport(
         &mut self,
+        verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
+    ) -> Result<()> {
+        if self.pump.is_some() {
+            return Ok(());
+        }
+        let addr = self.selected_server_addr.ok_or_else(|| {
+            ClientError::PlatformError("up first: no selected server address".to_string())
+        })?;
+        let tunnel = lifecycle::connect_to(
+            addr,
+            &self.config,
+            verifier.clone(),
+            lifecycle::CONNECT_TIMEOUT,
+            None,
+        )?;
+        self.attach_connected(tunnel, addr, verifier)
+    }
+
+    /// Spawn the pump over an already-connected transport.
+    ///
+    /// Shared by [`Client::attach_transport`] and [`Client::up_full`]: the
+    /// reconnect closure dials the same `addr` with `connect_to`, so it never
+    /// touches system DNS while the tunnel is up.
+    fn attach_connected(
+        &mut self,
+        tunnel: lifecycle::ConnectedTunnel,
+        addr: SocketAddr,
         verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
     ) -> Result<()> {
         if self.pump.is_some() {
@@ -177,11 +210,8 @@ impl Client {
             .platform
             .tun_handle()
             .ok_or_else(|| ClientError::PlatformError("no live TUN (up first)".to_string()))?;
-        let tunnel = lifecycle::connect(&self.config, verifier.clone())?;
         let mut reconnect_cfg = self.config.clone();
-        if let Ok(peer) = tunnel.stream.sock.peer_addr() {
-            reconnect_cfg.server_addr = peer.to_string();
-        }
+        reconnect_cfg.server_addr = addr.to_string();
         let opts = threads::TlsPumpOptions::from_config(&self.config);
         // Domain rules and the RU preset need the DNS split; without a
         // captured physical gateway we would have nowhere to route direct,
@@ -202,7 +232,15 @@ impl Client {
             tun,
             tunnel,
             opts,
-            Some(move || lifecycle::connect(&reconnect_cfg, verifier.clone())),
+            Some(move || {
+                lifecycle::connect_to(
+                    addr,
+                    &reconnect_cfg,
+                    verifier.clone(),
+                    lifecycle::CONNECT_TIMEOUT,
+                    None,
+                )
+            }),
             router,
         )
         .map_err(|e| ClientError::PlatformError(format!("tls pump spawn: {e}")))?;
@@ -210,8 +248,13 @@ impl Client {
         Ok(())
     }
 
-    /// Full bring-up: platform `up` + transport attach; rolls the platform
-    /// back down when the transport fails so no half-tunnel survives.
+    /// Full bring-up: connect first, then mutate the system, then attach.
+    ///
+    /// `prepare_connect` checks the state file and heals stale DNS before
+    /// resolving, `connect_any` proves the server before anything is touched
+    /// (so a wrong PSK or a dead server fails with the network unchanged), and
+    /// `up_with_server` pins the exact address that won. The transport is
+    /// dropped and the platform rolled back if the mutations or pump fail.
     pub fn up_full(
         &mut self,
         verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
@@ -220,12 +263,31 @@ impl Client {
             return Ok(());
         }
         let started = std::time::Instant::now();
-        lifecycle::up(&mut self.platform, &self.config)?;
-        if let Err(e) = self.attach_transport(verifier) {
+        let config = self.config.clone();
+        let (addr, tunnel) = lifecycle::bring_up(&mut self.platform, &config, |addrs| {
+            lifecycle::connect_any(
+                addrs,
+                &config,
+                verifier.clone(),
+                lifecycle::CONNECT_ANY_BUDGET,
+            )
+        })?;
+        let connected_at = std::time::Instant::now();
+        if let Err(e) = self.attach_connected(tunnel, addr, verifier) {
             let _ = lifecycle::down(&mut self.platform);
             self.up = false;
             return Err(e);
         }
+        let gap = connected_at.elapsed();
+        if gap > std::time::Duration::from_secs(10) {
+            // Assert-log only: a slow mutation phase is worth seeing, but it
+            // must never turn a working connect into a hard failure.
+            aetherlink_netstack::debug_log(&format!(
+                "up_full: {}ms between connect and pump start",
+                gap.as_millis()
+            ));
+        }
+        self.selected_server_addr = Some(addr);
         self.up = true;
         aetherlink_netstack::timing("up_full_total", started);
         Ok(())

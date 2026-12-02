@@ -1208,3 +1208,87 @@ Review follow-ups, each small, each a real gap:
 - `dotnet/AetherLink.Gui.Tests/CoreRecoveryTests.cs`: code values, up policy,
   bounded Busy retry, StaleState cleanup + single retry, failed cleanup.
 
+## DEC-026: Connect before touching the system; heal DNS and resolve once
+
+**Date:** 2026-12-02
+**Status:** Accepted
+
+### Context
+Windows `up` had two problems that made a failed connect expensive and a stale
+DNS wedge permanent:
+
+1. **Mutations before proof.** `up` resolved, snapshotted, created the TUN,
+   pinned the route, switched the default and forced DNS *before* the TLS/AUTH
+   handshake. A wrong PSK or a dead server therefore rewrote the machine and
+   then rolled it back, and the user waited for the whole sequence to fail.
+2. **Resolve after a dead tunnel.** When a teardown died before consuming its
+   state file, the physical adapter kept `10.255.0.1`. `cleanup` could no
+   longer resolve the server name (its system DNS went into the dead TUN), so
+   the documented "run cleanup first" recovery itself failed.
+3. **IPv6 could win the dial** while `block_ipv6` cut the transport, and
+   `attach_transport` re-resolved the name even though `up` had just pinned one
+   exact address.
+
+### Decision
+- **Connect first, mutate second.** `Client::up_full` now:
+  `prepare_connect` (state check + stale-DNS heal + one resolve) →
+  `connect_any` (TCP/TLS/AUTH to a real address) → `up_with_server` (snapshot
+  and mutations, pinned to the winning address) → `attach_connected` (pump).
+  A connect failure returns before any mutation, so T_fail is the network
+  round-trip and the system is untouched. The transport is dropped if a
+  mutation or the pump attach fails.
+- **IPv4 only.** `resolve_server` filters the DNS answer to IPv4 and reports
+  `no IPv4 server address (IPv6-only is not supported)`. IPv6 pin routes are
+  not implemented, and `block_ipv6` would cut an IPv6 transport.
+- **One shared connect budget.** `connect_any` gets `CONNECT_ANY_BUDGET`
+  (15 s) for all addresses; each gets `min(CONNECT_TIMEOUT, remaining)` and the
+  loop stops under one second left. A refused `protect()`, a TLS failure and an
+  AUTH rejection are final; only a TCP `PlatformError` moves to the next
+  address. It returns the address that actually won.
+- **Heal before resolve, without a snapshot.** `Platform::dns_servers()` reads
+  DNS only (desktop: one `ipconfig /all`); `heal_stale_dns` uses it and resets
+  to DHCP when `10.255.0.1` is present. `route print` is no longer part of the
+  heal path, so it cannot look like an up-time snapshot.
+- **`attach_transport` stops resolving.** `Client` records
+  `selected_server_addr` from `up`/`up_full`; `attach_transport` dials it with
+  `connect_to` and shares `attach_connected` with `up_full`. No selected
+  address means `up first`. The doc comment marks `up_full` as the main path;
+  no `#[deprecated]` (the tests call it and `-D warnings` would fail).
+- **Deadlock/lock invariant unchanged.** `prepare_connect` holds
+  `RECONFIGURE` through the state check, heal and resolve, then releases it
+  before any network connect (DEC-019). `up_with_server` re-checks the state
+  file under the same mutex, so a stale state that appears during connect is
+  still reported as `StaleState`.
+
+### Why it is safe
+- The TCP connection is established over the physical default before any
+  mutation; the pin `/32` is installed on exactly that address before
+  `default_via_tun`, so the live socket keeps bypassing the TUN.
+- A snapshot taken after connect is still pre-mutation: an open TCP socket adds
+  no route and changes no DNS.
+- The pump starts only after `force_dns`, as before, so DNS_NO_LEAK is
+  unchanged. A debug-only log fires if more than 10 s pass between connect and
+  pump start; it never fails a working connect.
+
+### Consequences
+- A wrong PSK or unreachable server now fails in roughly one TCP+TLS+AUTH
+  round-trip with no adapter, firewall rule, route or DNS change.
+- A leftover `10.255.0.1` no longer wedges `up` or `cleanup`; the name
+  resolves after the adapter is healed.
+- `N` dead A records cost at most 15 s, not `N × 10 s`.
+- Wire protocol, crypto, GAC, DNS_NO_LEAK, journal-before-mutation and FFI
+  lock invariants are untouched.
+
+### Tests
+- `crates/aetherlink-client/tests/connect_first.rs`: connect failure leaves the
+  system untouched; the connector receives the resolved address and the pin
+  uses the winner (before the default switch); stale state is reported before
+  network I/O; resolve runs once; stale DNS is healed before resolve without a
+  snapshot; IPv6-only is rejected before mutations; a post-connect platform
+  failure drops the transport and rolls back.
+- `crates/aetherlink-client/tests/connect.rs`: `connect_to` uses the given
+  address without DNS; `connect_any` returns the winning address.
+- `crates/aetherlink-client/tests/client_tunnel.rs`: attaching without `up`
+  returns `up first` without a network call.
+- `crates/aetherlink-client/tests/cleanup_android.rs`: the desktop heal path
+  reads `dns_servers` and never `snapshot`.

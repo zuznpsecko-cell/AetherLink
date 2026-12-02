@@ -79,6 +79,15 @@ pub trait Platform: Send {
     /// Capture pre-up routes + DNS.
     fn snapshot(&mut self) -> Result<Snapshot>;
 
+    /// Current system DNS servers, without capturing routes.
+    ///
+    /// Used to detect stale tunnel DNS before resolving. The default keeps
+    /// old backends working by taking a full snapshot; desktop and the fake
+    /// override it so the heal path never pays for `route print`.
+    fn dns_servers(&mut self) -> Result<Vec<String>> {
+        self.snapshot().map(|s| s.dns_servers)
+    }
+
     /// Block outbound IPv6 before exposing an IPv4-only tunnel.
     fn block_ipv6(&mut self) -> Result<()> {
         Err(pending("block_ipv6"))
@@ -401,6 +410,12 @@ impl Platform for RealPlatform {
         };
         self.up_gateway = previous_gateway(&snapshot);
         Ok(snapshot)
+    }
+
+    fn dns_servers(&mut self) -> Result<Vec<String>> {
+        // One `ipconfig /all`, no `route print`: the stale-DNS heal must be
+        // cheap and must not look like a snapshot.
+        windows::read_dns()
     }
     fn block_ipv6(&mut self) -> Result<()> {
         if !cfg!(windows) {
@@ -729,6 +744,7 @@ pub struct FakePlatform {
     log: Vec<String>,
     fail_at: Option<Step>,
     state_path: PathBuf,
+    resolved: Vec<IpAddr>,
 }
 
 impl FakePlatform {
@@ -749,7 +765,16 @@ impl FakePlatform {
             log: Vec::new(),
             fail_at: None,
             state_path,
+            // Deterministic TEST-NET documentation address.
+            resolved: vec!["93.184.216.34".parse().expect("fixed test ip")],
         }
+    }
+
+    /// Preset the DNS answer returned by `resolve_host` (A/AAAA order kept).
+    #[must_use]
+    pub fn with_resolve(mut self, ips: Vec<IpAddr>) -> Self {
+        self.resolved = ips;
+        self
     }
 
     /// Add a pre-existing route for policy validation tests.
@@ -825,8 +850,14 @@ impl Platform for FakePlatform {
     fn resolve_host(&mut self, host: &str) -> Result<Vec<IpAddr>> {
         self.fail(Step::Resolve)?;
         self.log.push(format!("resolve {host}"));
-        // Deterministic TEST-NET documentation address.
-        Ok(vec!["93.184.216.34".parse().expect("fixed test ip")])
+        Ok(self.resolved.clone())
+    }
+
+    fn dns_servers(&mut self) -> Result<Vec<String>> {
+        // Read-only and logged, but never a `snapshot` (that would capture
+        // routes); the heal path must stay cheap and distinguishable.
+        self.log.push("dns_servers".to_string());
+        Ok(self.dns.clone())
     }
 
     fn snapshot(&mut self) -> Result<Snapshot> {

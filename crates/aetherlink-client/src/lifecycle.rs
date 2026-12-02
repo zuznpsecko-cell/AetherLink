@@ -7,7 +7,7 @@
 //! `down` is a safe no-op when the tunnel is not up. One global mutex
 //! serializes reconfiguration.
 
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,12 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Disconnect can never get in. Handshake timeouts cover everything after
 /// the socket is established.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Total budget for trying every resolved IPv4 address before giving up.
+///
+/// Shared by the whole attempt, not per address: a black-holed server with
+/// several A records must fail in about this time, not `N × CONNECT_TIMEOUT`.
+pub const CONNECT_ANY_BUDGET: Duration = Duration::from_secs(15);
 
 /// Raw socket handle offered to an Android `VpnService.protect()`.
 ///
@@ -145,35 +151,111 @@ fn validate_desktop_routes(rules: &Ruleset, snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+/// Parse `host:port`, resolve over system DNS once and keep IPv4 only.
+///
+/// The only place the server's system-DNS answer is used. IPv6 is dropped:
+/// there is no IPv6 pin route (`ipv6 pin routes pending`), and `block_ipv6`
+/// would cut a transport that came up over IPv6. Order follows the DNS answer;
+/// the caller picks the winner.
+pub fn resolve_server(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+) -> Result<Vec<SocketAddr>> {
+    let (host, port) = config
+        .server_addr
+        .rsplit_once(':')
+        .ok_or_else(|| ClientError::ConfigError("server_addr must be host:port".to_string()))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| ClientError::ConfigError("server_addr port invalid".to_string()))?;
+    let resolve_started = Instant::now();
+    let ips = platform.resolve_host(host)?;
+    let addrs: Vec<SocketAddr> = ips
+        .iter()
+        .filter(|ip| ip.is_ipv4())
+        .map(|ip| SocketAddr::new(*ip, port))
+        .collect();
+    aetherlink_netstack::timing("resolve", resolve_started);
+    if addrs.is_empty() {
+        return Err(ClientError::PlatformError(
+            "no IPv4 server address (IPv6-only is not supported)".to_string(),
+        ));
+    }
+    aetherlink_netstack::debug_log(&format!(
+        "up: server {host} -> {:?}",
+        addrs
+            .iter()
+            .map(std::net::SocketAddr::ip)
+            .collect::<Vec<_>>()
+    ));
+    Ok(addrs)
+}
+
+/// Check the state file, heal stale tunnel DNS, then resolve once.
+///
+/// Holds `RECONFIGURE` so a teardown cannot interleave between the state
+/// check and use of the resolver, but releases it before any network connect
+/// (DEC-019). `up_with_server` re-checks the state file afterwards, because a
+/// stale state could appear while the transport is being established.
+pub(crate) fn prepare_connect(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+) -> Result<Vec<SocketAddr>> {
+    let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    if platform.state_path().exists() {
+        return Err(ClientError::StaleState(
+            "tunnel already up or stale state file: run down/cleanup first".to_string(),
+        ));
+    }
+    if crate::cleanup::heal_stale_dns(platform) {
+        aetherlink_netstack::debug_log("up: stale tunnel DNS healed before resolve");
+    }
+    resolve_server(platform, config)
+}
+
+/// Bring the tunnel up and return the address that was pinned.
+///
+/// Legacy entry point for `Client::up`/`up_on` and the [`up`] wrapper:
+/// resolves, takes the first IPv4 address and applies the platform mutations.
+/// `Client::up_full` connects first and calls [`up_with_server`].
+pub fn up_with_addr(platform: &mut dyn Platform, config: &ClientConfig) -> Result<SocketAddr> {
+    let addrs = prepare_connect(platform, config)?;
+    let server = *addrs
+        .first()
+        .ok_or_else(|| ClientError::PlatformError("no server address".to_string()))?;
+    up_with_server(platform, config, server.ip())?;
+    Ok(server)
+}
+
 /// Bring the tunnel up against `platform`. Idempotent only via `Client`;
 /// calling `up` twice without `down` re-applies (platforms dedupe).
 ///
 /// Refuses when a state file already exists (a previous `up` is live or died
 /// without cleanup): run `down`/`force_cleanup` first, never stack tunnels.
 pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
+    up_with_addr(platform, config).map(|_| ())
+}
+
+/// Apply the platform mutations for an already-chosen server address.
+///
+/// The body of [`up`] without resolution: `Client::up_full` has already
+/// established the transport to `server_ip`, so the pin route must use that
+/// exact address. Re-checks the state file under `RECONFIGURE` (a stale state
+/// may have appeared between `prepare_connect` and here).
+pub fn up_with_server(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+    server_ip: IpAddr,
+) -> Result<()> {
     let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
     let up_started = Instant::now();
-    let (host, _port) = config
-        .server_addr
-        .rsplit_once(':')
-        .ok_or_else(|| ClientError::ConfigError("server_addr must be host:port".to_string()))?;
     let state_path = platform.state_path();
     if state_path.exists() {
         return Err(ClientError::StaleState(
             "tunnel already up or stale state file: run down/cleanup first".to_string(),
         ));
     }
-    // 1. Resolve once, pre-tunnel (a single system-DNS use is allowed here).
-    let resolve_started = Instant::now();
-    let ips = platform.resolve_host(host)?;
-    let server_ip = ips
-        .iter()
-        .find(|ip| ip.is_ipv4())
-        .or_else(|| ips.first())
-        .copied()
-        .ok_or_else(|| ClientError::PlatformError("no server address".to_string()))?;
-    aetherlink_netstack::timing("resolve", resolve_started);
-    aetherlink_netstack::debug_log(&format!("up: server {host} -> {server_ip}"));
+    aetherlink_netstack::debug_log(&format!("up: server ip {server_ip}"));
     // 2. Snapshot before touching anything.
     let snapshot_started = Instant::now();
     let mut snap = platform.snapshot()?;
@@ -331,6 +413,26 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     Ok(())
 }
 
+/// Shared connect-first sequence: prepare, connect, then mutate.
+///
+/// `connect` is a seam for tests: it receives the resolved IPv4 addresses and
+/// returns the winning one with a transport `T`. The real caller passes
+/// [`connect_any`]. When a mutation fails the transport is dropped and the
+/// platform rolls itself back, so a failed attempt leaves no system changes.
+pub fn bring_up<T>(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+    connect: impl FnOnce(&[SocketAddr]) -> Result<(SocketAddr, T)>,
+) -> Result<(SocketAddr, T)> {
+    let addrs = prepare_connect(platform, config)?;
+    let (addr, transport) = connect(&addrs)?;
+    if let Err(e) = up_with_server(platform, config, addr.ip()) {
+        drop(transport);
+        return Err(e);
+    }
+    Ok((addr, transport))
+}
+
 /// Down: replay the applied-change log, consume the state file, destroy TUN.
 ///
 /// Safe no-op when not up; every step is best-effort so teardown never
@@ -415,48 +517,21 @@ where
     )
 }
 
-fn connect_inner(
+/// Connect the transport to one already-resolved address.
+///
+/// Same TCP/TLS/AUTH path as [`connect_inner`], but never resolves: the
+/// caller passes exactly the address that [`up_with_server`] will pin. SNI
+/// still comes from `config.outer_sni`; `protector` is for Android.
+pub fn connect_to(
+    addr: SocketAddr,
     config: &ClientConfig,
     verifier: Option<Arc<dyn ServerCertVerifier>>,
     connect_timeout: Duration,
     protector: Option<&dyn Fn(SocketHandle) -> bool>,
 ) -> Result<ConnectedTunnel> {
-    let (host, port) = config
-        .server_addr
-        .rsplit_once(':')
-        .ok_or_else(|| ClientError::ConfigError("server_addr must be host:port".to_string()))?;
-    let port: u16 = port
-        .parse()
-        .map_err(|_| ClientError::ConfigError("server_addr port invalid".to_string()))?;
     let connect_started = Instant::now();
-    // Resolve once, then race each address against the connect deadline:
-    // plain TcpStream::connect has no timeout and would hold the FFI lock
-    // for the OS SYN-retry budget (~2min on Windows) on a black-holed peer.
-    let mut addrs: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| ClientError::PlatformError(format!("resolve {host}: {e}")))?
-        .collect();
-    // Prefer IPv4 first to match `up()`'s pinned route selection.
-    addrs.sort_by_key(|a| !a.is_ipv4());
     let tcp_started = Instant::now();
-    let mut last_err = "no server address".to_string();
-    let mut sock = None;
-    for addr in &addrs {
-        match open_socket(addr, connect_timeout, protector) {
-            Ok(stream) => {
-                sock = Some(stream);
-                break;
-            }
-            // A refused protect() is final: the next address would need the
-            // same protection, and the decision is the user's, not the DNS's.
-            Err(ClientError::PermissionDenied(msg)) => {
-                return Err(ClientError::PermissionDenied(msg))
-            }
-            Err(ClientError::PlatformError(msg)) => last_err = msg,
-            Err(other) => return Err(other),
-        }
-    }
-    let sock = sock.ok_or(ClientError::PlatformError(last_err))?;
+    let sock = open_socket(&addr, connect_timeout, protector)?;
     aetherlink_netstack::timing("tcp_connect", tcp_started);
     // Raise non-blocking AFD send buffer on Windows for high-BDP WAN uploads
     // (`4 MiB / 115ms ≈ 278 Mbps`). Never set `SO_RCVBUF` on any OS and never
@@ -479,7 +554,7 @@ fn connect_inner(
         .map_err(|e| ClientError::PlatformError(format!("tcp read timeout: {e}")))?;
     sock.set_write_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|e| ClientError::PlatformError(format!("tcp write timeout: {e}")))?;
-    aetherlink_netstack::debug_log(&format!("connect: tcp {host}:{port} ok"));
+    aetherlink_netstack::debug_log(&format!("connect: tcp {addr} ok"));
     let tls_started = Instant::now();
     let name = tls::server_name(&config.outer_sni).map_err(ClientError::Core)?;
     let tls_cfg = Arc::new(match verifier {
@@ -500,6 +575,85 @@ fn connect_inner(
     aetherlink_netstack::debug_log("connect: auth ok");
     aetherlink_netstack::timing("connect_total", connect_started);
     Ok(ConnectedTunnel { stream, sess })
+}
+
+/// Try resolved addresses in order and return the one that actually won.
+///
+/// `budget` is shared across the whole attempt, so `N` dead addresses cost at
+/// most `budget`, not `N × CONNECT_TIMEOUT`: each address gets
+/// `min(CONNECT_TIMEOUT, remaining)` and the loop stops when less than a second
+/// is left. A refused `VpnService.protect()`, a TLS failure or an AUTH
+/// rejection is final (another address cannot fix it); only a TCP
+/// `PlatformError` moves on to the next address.
+pub fn connect_any(
+    addrs: &[SocketAddr],
+    config: &ClientConfig,
+    verifier: Option<Arc<dyn ServerCertVerifier>>,
+    budget: Duration,
+) -> Result<(SocketAddr, ConnectedTunnel)> {
+    let started = Instant::now();
+    let mut last_err = "no server address".to_string();
+    for addr in addrs {
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining < Duration::from_secs(1) {
+            aetherlink_netstack::debug_log("connect_any: budget exhausted");
+            break;
+        }
+        let timeout = CONNECT_TIMEOUT.min(remaining);
+        match connect_to(*addr, config, verifier.clone(), timeout, None) {
+            Ok(tunnel) => {
+                aetherlink_netstack::debug_log(&format!("connect_any: {addr} won"));
+                return Ok((*addr, tunnel));
+            }
+            Err(ClientError::PermissionDenied(msg)) => {
+                return Err(ClientError::PermissionDenied(msg))
+            }
+            Err(ClientError::PlatformError(msg)) => {
+                aetherlink_netstack::debug_log(&format!("connect_any: {addr} failed: {msg}"));
+                last_err = msg;
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Err(ClientError::PlatformError(last_err))
+}
+
+fn connect_inner(
+    config: &ClientConfig,
+    verifier: Option<Arc<dyn ServerCertVerifier>>,
+    connect_timeout: Duration,
+    protector: Option<&dyn Fn(SocketHandle) -> bool>,
+) -> Result<ConnectedTunnel> {
+    let (host, port) = config
+        .server_addr
+        .rsplit_once(':')
+        .ok_or_else(|| ClientError::ConfigError("server_addr must be host:port".to_string()))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| ClientError::ConfigError("server_addr port invalid".to_string()))?;
+    // Resolve once, then race each address against the connect deadline:
+    // plain TcpStream::connect has no timeout and would hold the FFI lock
+    // for the OS SYN-retry budget (~2min on Windows) on a black-holed peer.
+    let mut addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| ClientError::PlatformError(format!("resolve {host}: {e}")))?
+        .collect();
+    // Prefer IPv4 first to match `up()`'s pinned route selection.
+    addrs.sort_by_key(|a| !a.is_ipv4());
+    let mut last_err = "no server address".to_string();
+    for addr in &addrs {
+        match connect_to(*addr, config, verifier.clone(), connect_timeout, protector) {
+            Ok(tunnel) => return Ok(tunnel),
+            // A refused protect() is final: the next address would need the
+            // same protection, and the decision is the user's, not the DNS's.
+            Err(ClientError::PermissionDenied(msg)) => {
+                return Err(ClientError::PermissionDenied(msg))
+            }
+            Err(ClientError::PlatformError(msg)) => last_err = msg,
+            Err(other) => return Err(other),
+        }
+    }
+    Err(ClientError::PlatformError(last_err))
 }
 
 /// Create the transport socket, protect it if asked, then connect.
