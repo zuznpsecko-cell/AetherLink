@@ -739,6 +739,9 @@ impl RealPlatform {
     }
 }
 
+/// Test observer invoked for every fake call (ordering/concurrency tests).
+type FakeObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// In-memory fake backend: records every call, injects step failures.
 pub struct FakePlatform {
     routes: HashMap<String, String>,
@@ -749,6 +752,7 @@ pub struct FakePlatform {
     fail_at: Option<Step>,
     state_path: PathBuf,
     resolved: Vec<IpAddr>,
+    observer: Option<FakeObserver>,
 }
 
 impl FakePlatform {
@@ -771,7 +775,23 @@ impl FakePlatform {
             state_path,
             // Deterministic TEST-NET documentation address.
             resolved: vec!["93.184.216.34".parse().expect("fixed test ip")],
+            observer: None,
         }
+    }
+
+    /// Observe every logged call (concurrency/ordering tests).
+    #[must_use]
+    pub fn with_observer(mut self, observer: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+
+    fn record(&mut self, entry: impl Into<String>) {
+        let entry = entry.into();
+        if let Some(observer) = &self.observer {
+            observer(&entry);
+        }
+        self.log.push(entry);
     }
 
     /// Preset the DNS answer returned by `resolve_host` (A/AAAA order kept).
@@ -804,7 +824,7 @@ impl FakePlatform {
     }
 
     fn fail(&mut self, step: Step) -> Result<()> {
-        self.log.push(format!("attempt:{step:?}"));
+        self.record(format!("attempt:{step:?}"));
         if self.fail_at == Some(step) {
             return Err(ClientError::PlatformError(format!(
                 "injected failure at {step:?}"
@@ -853,19 +873,19 @@ impl FakePlatform {
 impl Platform for FakePlatform {
     fn resolve_host(&mut self, host: &str) -> Result<Vec<IpAddr>> {
         self.fail(Step::Resolve)?;
-        self.log.push(format!("resolve {host}"));
+        self.record(format!("resolve {host}"));
         Ok(self.resolved.clone())
     }
 
     fn dns_servers(&mut self) -> Result<Vec<String>> {
         // Read-only and logged, but never a `snapshot` (that would capture
         // routes); the heal path must stay cheap and distinguishable.
-        self.log.push("dns_servers".to_string());
+        self.record("dns_servers");
         Ok(self.dns.clone())
     }
 
     fn snapshot(&mut self) -> Result<Snapshot> {
-        self.log.push("snapshot".to_string());
+        self.record("snapshot");
         Ok(Snapshot {
             routes: self
                 .routes
@@ -881,20 +901,20 @@ impl Platform for FakePlatform {
 
     fn block_ipv6(&mut self) -> Result<()> {
         self.fail(Step::Ipv6Block)?;
-        self.log.push("apply:block_ipv6".to_string());
+        self.record("apply:block_ipv6");
         Ok(())
     }
 
     fn tun_up(&mut self, name: &str, _addr: Ipv4Addr, _mtu: u32) -> Result<()> {
         self.fail(Step::TunUp)?;
         self.tun = true;
-        self.log.push(format!("apply:tun_up {name}"));
+        self.record(format!("apply:tun_up {name}"));
         Ok(())
     }
 
     fn tun_down(&mut self) -> Result<()> {
         self.tun = false;
-        self.log.push("apply:tun_down".to_string());
+        self.record("apply:tun_down");
         Ok(())
     }
 
@@ -902,35 +922,35 @@ impl Platform for FakePlatform {
         self.fail(Step::PinRoute)?;
         self.pinned.push(dest.to_string());
         self.routes.insert(dest.to_string(), via.to_string());
-        self.log.push(format!("apply:pin_route {dest} via {via}"));
+        self.record(format!("apply:pin_route {dest} via {via}"));
         Ok(())
     }
 
     fn add_route(&mut self, dest: &str, via: Ipv4Addr) -> Result<()> {
         self.fail(Step::DirectRules)?;
         self.routes.insert(dest.to_string(), via.to_string());
-        self.log.push(format!("apply:route {dest} via {via}"));
+        self.record(format!("apply:route {dest} via {via}"));
         Ok(())
     }
 
     fn default_via_tun(&mut self) -> Result<()> {
         self.fail(Step::DefaultViaTun)?;
         self.routes.insert("default".to_string(), "tun".to_string());
-        self.log.push("apply:default_via_tun".to_string());
+        self.record("apply:default_via_tun");
         Ok(())
     }
 
     fn force_dns(&mut self, dns_ip: Ipv4Addr) -> Result<()> {
         self.fail(Step::DnsForce)?;
         self.dns = vec![dns_ip.to_string()];
-        self.log.push(format!("apply:force_dns {dns_ip}"));
+        self.record(format!("apply:force_dns {dns_ip}"));
         Ok(())
     }
 
     fn reset_dns_dhcp(&mut self, iface: &str) -> Result<()> {
         self.fail(Step::DnsForce)?;
         self.dns = vec!["192.168.1.1".to_string()];
-        self.log.push(format!("apply:dns_dhcp {iface}"));
+        self.record(format!("apply:dns_dhcp {iface}"));
         Ok(())
     }
 
@@ -944,7 +964,7 @@ impl Platform for FakePlatform {
         self.dns.clone_from(&snap.dns_servers);
         self.tun = false;
         self.pinned.clear();
-        self.log.push("restore".to_string());
+        self.record("restore");
         Ok(())
     }
 

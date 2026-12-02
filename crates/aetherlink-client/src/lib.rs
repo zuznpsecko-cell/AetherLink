@@ -248,13 +248,15 @@ impl Client {
         Ok(())
     }
 
-    /// Full bring-up: connect first, then mutate the system, then attach.
+    /// Full bring-up: prove the server while preparing the system, then attach.
     ///
     /// `prepare_connect` checks the state file and heals stale DNS before
-    /// resolving, `connect_any` proves the server before anything is touched
-    /// (so a wrong PSK or a dead server fails with the network unchanged), and
-    /// `up_with_server` pins the exact address that won. The transport is
-    /// dropped and the platform rolled back if the mutations or pump fail.
+    /// resolving once. `bring_up_concurrent` then runs `connect_any` on a
+    /// helper thread alongside snapshot/firewall/TUN/direct rules; the pin
+    /// step waits for the winning address, still before the default switch, so
+    /// a wrong PSK or dead server rolls back before any user traffic enters the
+    /// TUN. The transport is dropped and the platform rolled back if a
+    /// mutation or the pump attach fails.
     pub fn up_full(
         &mut self,
         verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
@@ -264,14 +266,17 @@ impl Client {
         }
         let started = std::time::Instant::now();
         let config = self.config.clone();
-        let (addr, tunnel) = lifecycle::bring_up(&mut self.platform, &config, |addrs| {
-            lifecycle::connect_any(
-                addrs,
-                &config,
-                verifier.clone(),
-                lifecycle::CONNECT_ANY_BUDGET,
-            )
-        })?;
+        let connect_cfg = config.clone();
+        let connect_verifier = verifier.clone();
+        let (addr, tunnel) =
+            lifecycle::bring_up_concurrent(&mut self.platform, &config, move |addrs| {
+                lifecycle::connect_any(
+                    addrs,
+                    &connect_cfg,
+                    connect_verifier,
+                    lifecycle::CONNECT_ANY_BUDGET,
+                )
+            })?;
         let connected_at = std::time::Instant::now();
         if let Err(e) = self.attach_connected(tunnel, addr, verifier) {
             let _ = lifecycle::down(&mut self.platform);

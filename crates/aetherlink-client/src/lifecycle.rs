@@ -7,7 +7,10 @@
 //! `down` is a safe no-op when the tunnel is not up. One global mutex
 //! serializes reconfiguration.
 
+use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::rc::Rc;
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -236,16 +239,57 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
     up_with_addr(platform, config).map(|_| ())
 }
 
+/// Hooks that let a caller run the transport connect alongside platform setup.
+///
+/// `abort` is polled between mutation steps: `Some(err)` rolls back at once
+/// (the connect already failed, so the remaining setup is wasted). `pin_ip`
+/// blocks for the winner at the pin step, which is still before the default
+/// switch. `before_default` runs exactly once before `default_via_tun` and is
+/// the final gate that the transport is ready.
+pub struct UpHooks<'a> {
+    /// Polled between steps; `Some(err)` aborts and rolls back.
+    pub abort: &'a dyn Fn() -> Option<ClientError>,
+    /// Blocks until the connect finishes and returns the winning IPv4.
+    pub pin_ip: &'a mut dyn FnMut() -> Result<Ipv4Addr>,
+    /// Called once before `default_via_tun`; `Err` rolls back.
+    pub before_default: &'a mut dyn FnMut() -> Result<()>,
+}
+
 /// Apply the platform mutations for an already-chosen server address.
 ///
-/// The body of [`up`] without resolution: `Client::up_full` has already
-/// established the transport to `server_ip`, so the pin route must use that
-/// exact address. Re-checks the state file under `RECONFIGURE` (a stale state
-/// may have appeared between `prepare_connect` and here).
+/// The body of [`up`] without resolution: the caller has already established
+/// the transport to `server_ip`, so the pin route must use that exact address.
+/// Re-checks the state file under `RECONFIGURE` (a stale state may have
+/// appeared between `prepare_connect` and here).
 pub fn up_with_server(
     platform: &mut dyn Platform,
     config: &ClientConfig,
     server_ip: IpAddr,
+) -> Result<()> {
+    let pin = match server_ip {
+        IpAddr::V4(ip) => ip,
+        IpAddr::V6(_) => {
+            return Err(ClientError::ConfigError(
+                "no IPv6 server address (IPv6-only is not supported)".to_string(),
+            ))
+        }
+    };
+    let abort = || None;
+    let mut pin_ip = || Ok(pin);
+    let mut before_default = || Ok(());
+    let mut hooks = UpHooks {
+        abort: &abort,
+        pin_ip: &mut pin_ip,
+        before_default: &mut before_default,
+    };
+    up_with_server_hooked(platform, config, server_ip, &mut hooks)
+}
+
+fn up_with_server_hooked(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+    server_ip: IpAddr,
+    hooks: &mut UpHooks<'_>,
 ) -> Result<()> {
     let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
     let up_started = Instant::now();
@@ -289,6 +333,11 @@ pub fn up_with_server(
     }
     aetherlink_netstack::debug_log("up: snapshot ok");
     aetherlink_netstack::timing("snapshot", snapshot_started);
+    // Nothing mutated yet: if the connect already failed, stop before the
+    // firewall rule and TUN are created.
+    if let Some(e) = (hooks.abort)() {
+        return Err(e);
+    }
     // Applied-change log, persisted after every mutation so a crash mid-up
     // still leaves a replayable state file (DNS target = up-time iface,
     // ifIndex = up-time adapter for egress-bound deletes).
@@ -328,6 +377,10 @@ pub fn up_with_server(
         return Err(e);
     }
     aetherlink_netstack::timing("ipv6_block", ipv6_started);
+    if let Some(e) = (hooks.abort)() {
+        failed(platform, &applied);
+        return Err(e);
+    }
     // 3. TUN device.
     let tun_started = Instant::now();
     if let Err(e) = platform.tun_up("aether0", CLIENT_TUN_IP, config.mtu) {
@@ -344,14 +397,30 @@ pub fn up_with_server(
         return Err(e);
     }
     aetherlink_netstack::debug_log("up: tun ok");
+    if let Some(e) = (hooks.abort)() {
+        failed(platform, &applied);
+        return Err(e);
+    }
     // 5. Pin the server IP via the previous default gateway.
+    //
+    // A concurrent connect may still be running: block here, before the
+    // default switch, so the pin uses the address that actually won and user
+    // traffic never enters a TUN whose server is still unproven.
     let pin_started = Instant::now();
-    if let Some(gateway) = previous_gateway(&snap) {
-        if let Err(e) = platform.pin_route(server_ip, gateway) {
+    let pinned_ip = match (hooks.pin_ip)() {
+        Ok(ip) => ip,
+        Err(e) => {
             failed(platform, &applied);
             return Err(e);
         }
-        applied.push(AppliedChange::PinnedRoute(server_ip.to_string()));
+    };
+    aetherlink_netstack::debug_log(&format!("up: pinned server ip {pinned_ip}"));
+    if let Some(gateway) = previous_gateway(&snap) {
+        if let Err(e) = platform.pin_route(IpAddr::V4(pinned_ip), gateway) {
+            failed(platform, &applied);
+            return Err(e);
+        }
+        applied.push(AppliedChange::PinnedRoute(pinned_ip.to_string()));
         if let Err(e) = persist(&applied, tun_ifindex) {
             failed(platform, &applied);
             return Err(e);
@@ -385,6 +454,10 @@ pub fn up_with_server(
     aetherlink_netstack::timing("direct_rules", direct_started);
     // 7. Default into the tunnel.
     let default_started = Instant::now();
+    if let Err(e) = (hooks.before_default)() {
+        failed(platform, &applied);
+        return Err(e);
+    }
     if let Err(e) = platform.default_via_tun() {
         failed(platform, &applied);
         return Err(e);
@@ -431,6 +504,137 @@ pub fn bring_up<T>(
         return Err(e);
     }
     Ok((addr, transport))
+}
+
+/// Connect on a helper thread while the platform setup runs.
+///
+/// The connect thread proves the server (TCP+TLS+AUTH) while the caller
+/// snapshots, blocks IPv6, creates the TUN and installs direct rules. The
+/// pin step blocks for the winner, still before `default_via_tun`, so a failed
+/// connect rolls everything back before any user traffic enters the TUN.
+/// The thread is always joined: a failed setup never leaves a socket behind.
+pub fn bring_up_concurrent<T: Send + 'static>(
+    platform: &mut dyn Platform,
+    config: &ClientConfig,
+    connect: impl FnOnce(&[SocketAddr]) -> Result<(SocketAddr, T)> + Send + 'static,
+) -> Result<(SocketAddr, T)> {
+    let addrs = prepare_connect(platform, config)?;
+    let seed_ip = addrs
+        .first()
+        .ok_or_else(|| ClientError::PlatformError("no server address".to_string()))?
+        .ip();
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name("aether-connect".to_string())
+        .spawn(move || {
+            let _ = tx.send(connect(&addrs));
+        })
+        .map_err(|e| ClientError::PlatformError(format!("connect thread: {e}")))?;
+    let pending = Rc::new(RefCell::new(Pending::new(rx)));
+    let result = {
+        let state = Rc::clone(&pending);
+        let abort = move || state.borrow_mut().poll();
+        let state = Rc::clone(&pending);
+        let mut pin_ip = move || state.borrow_mut().wait_ip();
+        let state = Rc::clone(&pending);
+        let mut before_default = move || state.borrow_mut().ready();
+        let mut hooks = UpHooks {
+            abort: &abort,
+            pin_ip: &mut pin_ip,
+            before_default: &mut before_default,
+        };
+        up_with_server_hooked(platform, config, seed_ip, &mut hooks)
+    };
+    // Join even on failure: the transport may still be in flight.
+    if handle.join().is_err() {
+        aetherlink_netstack::debug_log("up: connect thread panicked");
+    }
+    result?;
+    let transport = pending.borrow_mut().take();
+    transport.ok_or_else(|| {
+        ClientError::PlatformError("connect finished without a transport".to_string())
+    })
+}
+
+/// Connect result shared between the helper thread and the setup hooks.
+struct Pending<T> {
+    rx: mpsc::Receiver<Result<(SocketAddr, T)>>,
+    slot: Option<(SocketAddr, T)>,
+    done: bool,
+}
+
+impl<T> Pending<T> {
+    fn new(rx: mpsc::Receiver<Result<(SocketAddr, T)>>) -> Self {
+        Self {
+            rx,
+            slot: None,
+            done: false,
+        }
+    }
+
+    /// Non-blocking poll: caches a success, returns an error at once.
+    fn poll(&mut self) -> Option<ClientError> {
+        if self.slot.is_some() || self.done {
+            return None;
+        }
+        match self.rx.try_recv() {
+            Ok(Ok((addr, transport))) => {
+                self.slot = Some((addr, transport));
+                None
+            }
+            Ok(Err(e)) => {
+                self.done = true;
+                Some(e)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.done = true;
+                Some(ClientError::PlatformError(
+                    "connect thread ended without a result".to_string(),
+                ))
+            }
+        }
+    }
+
+    /// Block for the winner and return its IPv4 address.
+    fn wait_ip(&mut self) -> Result<Ipv4Addr> {
+        if self.slot.is_none() && !self.done {
+            match self.rx.recv() {
+                Ok(Ok((addr, transport))) => self.slot = Some((addr, transport)),
+                Ok(Err(e)) => {
+                    self.done = true;
+                    return Err(e);
+                }
+                Err(_) => {
+                    self.done = true;
+                    return Err(ClientError::PlatformError(
+                        "connect thread ended without a result".to_string(),
+                    ));
+                }
+            }
+        }
+        match self.slot.as_ref().map(|(addr, _)| addr.ip()) {
+            Some(IpAddr::V4(ip)) => Ok(ip),
+            Some(IpAddr::V6(_)) => Err(ClientError::PlatformError(
+                "connect winner is IPv6 (IPv6-only is not supported)".to_string(),
+            )),
+            None => Err(ClientError::PlatformError(
+                "connect finished without a transport".to_string(),
+            )),
+        }
+    }
+
+    fn ready(&mut self) -> Result<()> {
+        if self.slot.is_some() {
+            Ok(())
+        } else {
+            self.wait_ip().map(|_| ())
+        }
+    }
+
+    fn take(&mut self) -> Option<(SocketAddr, T)> {
+        self.slot.take()
+    }
 }
 
 /// Down: replay the applied-change log, consume the state file, destroy TUN.
