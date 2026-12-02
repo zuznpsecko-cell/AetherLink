@@ -1,6 +1,6 @@
 # Connect timing — Windows client
 
-Updated: 2026-12-02 (P1–P2).
+Updated: 2026-12-03 (P1–P8).
 
 ## Environment
 
@@ -57,6 +57,35 @@ effects, to be confirmed on L3 against a VPS:
 | clean | 5 | PENDING | — | PENDING | PENDING (no VPS) |
 | stale | 5 | PENDING | — | PENDING | PENDING (no VPS) |
 | wrong PSK | 3 | — | PENDING | — | PENDING (no VPS) |
+
+## P3–P8 — implementation status
+
+Every phase below is code-complete with L1/L2 green; the live (L3) numbers
+stay **PENDING** because this environment still has no VPS and no
+`dist/win-client/AetherLink.Client.exe` to raise a real tunnel.
+
+| Phase | Change | L1/L2 | L3 |
+|---|---|---|---|
+| P3 | `netsh set dnsservers … validate=no`; explicit `dns_add_args` | `windows_net` 18/18, `up_down` 20/20 | PENDING |
+| P4 | IPv6 rule by name + firewall reachability precheck + `-NoLogo` | `windows_net` 18/18, `up_down` 20/20 | PENDING |
+| P5 | Single-pass snapshot (`route print` + `ipconfig /all`) | `windows_net` 20/20 (incl. live single-pass), `up_down` 20/20 | PENDING |
+| P6 | `BRINGUP_ATTEMPTS` + `bringup_backoff` (50…1000 ms, 5.55 s budget) | netstack 13/13 + 13 unit, client tests green | PENDING |
+| P7a | `bring_up_concurrent` overlaps TCP/TLS/AUTH with setup | `connect_overlap` 3/3, `connect_first` 8/8, `up_down` 20/20 | PENDING |
+| P7b | Async IPv6 block | **not implemented** | see below |
+| P8a | Fixed Wintun adapter UUIDv4 + create retry/fallback | netstack `adapter_guid_is_a_stable_uuid_v4` | PENDING (profile count) |
+| P8b | Opt-in adapter reuse + `aether_adapter_remove` + `remove-adapter` | `config_schema` 6/6, `ffi_surface` 6/6 | PENDING |
+
+**Why P7b is skipped.** The plan makes it conditional on the P4 IPv6 block
+step taking more than ~500 ms on a live machine (then it moves off the critical
+path). Without a VPS/admin run that number cannot be measured, so implementing
+it would be guessing. It is recorded here instead; the plan itself stays the
+source of truth.
+
+**P8b measurement.** The flag is off by default. On a host with it enabled the
+expected win is one create + friendly-name sync per reconnect; the L3 check is
+`Get-NetAdapter aether0` still present after `down` and a second `up` logging
+`wintun reused parked adapter`. `uninstall.ps1` removes it with
+`remove-adapter` (and `pnputil` only when the exe is already gone).
 
 ## Gates for this revision
 

@@ -215,6 +215,91 @@ impl std::fmt::Debug for TunInterface {
     }
 }
 
+/// Adapter handle kept alive across sessions (`full_tunnel.reuse_adapter`).
+///
+/// Wintun removes an adapter when the handle that created it closes, so
+/// skipping `delete` on a dropped `TunInterface` is not enough: the handle
+/// itself must stay open. Parking it lets the next `up` start a session and
+/// skip create + friendly-name sync; `remove` closes it for real.
+pub struct ReusableAdapter {
+    name: String,
+    mtu: u32,
+    #[cfg(windows)]
+    adapter: std::sync::Arc<wintun::Adapter>,
+}
+
+impl std::fmt::Debug for ReusableAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReusableAdapter")
+            .field("name", &self.name)
+            .field("mtu", &self.mtu)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReusableAdapter {
+    /// Name of the parked adapter.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Start a new session on the parked adapter (no create, no rename).
+    pub fn resume(self) -> Result<TunInterface> {
+        #[cfg(windows)]
+        {
+            let session = self
+                .adapter
+                .start_session(wintun::MAX_RING_CAPACITY)
+                .map_err(|e| {
+                    NetstackError::TunError(format!(
+                        "wintun reuse session failed (Administrator?): {e}"
+                    ))
+                })?;
+            crate::debug_log(&format!("wintun reused parked adapter '{}'", self.name));
+            Ok(TunInterface {
+                name: self.name,
+                mtu: self.mtu,
+                session: Some(std::sync::Arc::new(session)),
+                adapter: Some(self.adapter),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+            Err(NetstackError::TunError(
+                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
+                    .to_string(),
+            ))
+        }
+    }
+
+    /// Close the adapter, removing it from the host (idempotent by nature:
+    /// a handle that is already gone simply drops).
+    pub fn remove(self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            let name = self.name.clone();
+            match std::sync::Arc::try_unwrap(self.adapter) {
+                Ok(adapter) => adapter
+                    .delete()
+                    .map_err(|e| NetstackError::TunError(format!("wintun delete '{name}': {e}"))),
+                Err(_) => Err(NetstackError::TunError(format!(
+                    "wintun delete '{name}': handle still shared"
+                ))),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+            Err(NetstackError::TunError(
+                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
+                    .to_string(),
+            ))
+        }
+    }
+}
+
 // wintun::Session must cross into the pump thread later; prove it now.
 #[cfg(windows)]
 fn _assert_session_send(session: wintun::Session) -> impl Send {
@@ -426,6 +511,36 @@ impl TunInterface {
         }
     }
 
+    /// End the session but keep the adapter installed for the next `up`
+    /// (`full_tunnel.reuse_adapter`).
+    ///
+    /// Returns the parked handle; drop it to close the adapter, or call
+    /// [`ReusableAdapter::remove`] to delete it explicitly.
+    pub fn park(mut self) -> Result<ReusableAdapter> {
+        #[cfg(windows)]
+        {
+            let adapter = self.adapter.take().ok_or_else(|| {
+                NetstackError::TunError(format!("wintun park '{}': no adapter held", self.name))
+            })?;
+            // Ends the ring session (device goes dark); the adapter stays.
+            self.session = None;
+            crate::debug_log(&format!("wintun parked adapter '{}' for reuse", self.name));
+            Ok(ReusableAdapter {
+                name: self.name.clone(),
+                mtu: self.mtu,
+                adapter,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+            Err(NetstackError::TunError(
+                "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task"
+                    .to_string(),
+            ))
+        }
+    }
+
     /// End the session and delete the wintun adapter (no accumulation).
     ///
     /// Consumes the handle: session drops first (device goes dark), then the
@@ -550,5 +665,39 @@ impl TunInterface {
                 tried.join(", ")
             ))),
         }
+    }
+}
+
+/// Remove the installed Wintun adapter by name (`remove-adapter`).
+///
+/// Idempotent: an adapter that is already gone is success, so an uninstall
+/// that runs twice (or after a host crash) never fails. Requires the driver
+/// and `wintun.dll`; callers may fall back to `pnputil` when this errors.
+pub fn remove_adapter(name: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let lib = TunInterface::load_wintun()?;
+        match wintun::Adapter::open(&lib, name) {
+            Ok(adapter) => {
+                match std::sync::Arc::try_unwrap(adapter) {
+                    Ok(adapter) => adapter.delete(),
+                    Err(_) => Ok(()),
+                }
+                .map_err(|e| NetstackError::TunError(format!("wintun delete '{name}': {e}")))?;
+                crate::debug_log(&format!("wintun removed adapter '{name}'"));
+                Ok(())
+            }
+            Err(e) => {
+                crate::debug_log(&format!("wintun adapter '{name}' already absent: {e}"));
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Err(NetstackError::TunError(
+            "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task".to_string(),
+        ))
     }
 }

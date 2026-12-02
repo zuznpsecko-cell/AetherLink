@@ -24,6 +24,9 @@ full_tunnel:
   kill_switch: false
   restore_on_exit: true
   include_private_lan_direct: true
+  # Keep the Wintun adapter installed between sessions (skip create on the
+  # next up). The adapter is removed on uninstall/`remove-adapter`.
+  reuse_adapter: false
   # FIXED: only tunnel in v1.5; system DNS is forbidden while up.
   dns_mode: tunnel
 

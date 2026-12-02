@@ -1292,3 +1292,56 @@ DNS wedge permanent:
   returns `up first` without a network call.
 - `crates/aetherlink-client/tests/cleanup_android.rs`: the desktop heal path
   reads `dns_servers` and never `snapshot`.
+
+### Fast bring-up revisions (P3–P8)
+
+The same plan revised the remaining hot path; each item is a separate commit
+with the same gates:
+
+- **P3 — no `netsh` DNS validation.** `dns_set_args` ends with `validate=no`
+  (a forced `10.255.0.1` is not answering yet). `restore_dns_on` builds the
+  `add` branch with an explicit `dns_add_args(iface, dns, index)` instead of
+  mutating the `set` vector (the old `remove(5)` index was fragile).
+  `dns_dhcp_args` is unchanged.
+- **P4 — firewall rule by name.** The IPv6 block/unblock look the owned rule
+  up with `Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore
+  PersistentStore` instead of scanning every rule with `Where-Object`; unblock
+  first calls `Get-NetFirewallProfile` so it never reports success while the
+  firewall service is unreachable. Both PowerShell calls use `-NoLogo`.
+- **P5 — single-pass snapshot.** `snapshot` runs one `route print` and one
+  `ipconfig /all`; DNS and the default adapter name come from that same text
+  via the new pure `iface_name_in`. `capture_default_iface` stays only as the
+  `default_iface()` fallback when no snapshot exists.
+- **P6 — short bring-up backoff.** Newborn Wintun adapters register
+  asynchronously; `BRINGUP_ATTEMPTS = 10` with `bringup_backoff(attempt)` of
+  `50, 100, 200, 400, 800, 1000…` ms replaces the fixed 10 × 500 ms sleeps in
+  the friendly-name sync and the `netsh` enable/metric/address loops. The nine
+  gaps still sum to 5.55 s, but the common case returns in tens of ms, and no
+  sleep runs after the last attempt.
+- **P7a — overlap connect with setup.** `UpHooks { abort, pin_ip,
+  before_default }`, `up_with_server_hooked` and `bring_up_concurrent` run
+  `connect_any` on an `aether-connect` helper thread while the platform
+  snapshots, blocks IPv6, creates the TUN and installs direct rules. The pin
+  step waits for the winner, still before `default_via_tun`; the helper thread
+  is always joined, so a failed setup leaves no socket behind.
+- **P7b — async IPv6 block: deferred.** It only pays off if the P4 block step
+  exceeds ~500 ms on a live machine. That measurement is unavailable in this
+  environment, so the phase is not implemented; the reason is recorded in
+  `docs/CONNECT_TIMING.md`.
+- **P8a — stable adapter GUID.** `AETHER_ADAPTER_GUID =
+  0x07d1_ebc5_ab49_47f2_97b5_3558_c980_3b31` (UUIDv4, generated once). Windows
+  keys the network profile by adapter GUID, so a random GUID per `up` piled up
+  "Network 2, 3, …" profiles. Creation retries three times with
+  `bringup_backoff` (the previous device may still be deleting) and then falls
+  back to a random GUID with a log instead of failing the connect.
+- **P8b — opt-in adapter reuse.** `full_tunnel.reuse_adapter` (default
+  `false`, file-only: no GUI toggle) keeps the adapter between sessions.
+  Because Wintun removes an adapter when the creating handle closes, the
+  platform *parks* the handle (`TunInterface::park` → `ReusableAdapter`) and
+  the next `tun_up` resumes a session on it, skipping create and friendly-name
+  sync; addresses/metric persist (`netsh` defaults to `store=persistent`).
+  Without the flag the adapter is deleted as before. A new FFI export
+  `aether_adapter_remove(name)` and the CLI `remove-adapter` subcommand remove
+  it idempotently; `deploy/windows/uninstall.ps1` calls it before deleting the
+  binaries and only falls back to `pnputil /remove-device` when the exe is
+  already gone. `up_full` and the wire protocol are unchanged.

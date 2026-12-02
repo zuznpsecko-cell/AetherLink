@@ -80,11 +80,13 @@ pub struct Client {
 impl Client {
     /// Create from a config document (validated once, at the boundary).
     pub fn new(doc: serde_json::Value) -> Result<Self> {
+        let config = config::ClientConfig::parse(&doc)?;
+        let platform = platform::RealPlatform::new().with_reuse_adapter(config.reuse_adapter);
         Ok(Self {
-            config: config::ClientConfig::parse(&doc)?,
+            config,
             up: false,
             pump: None,
-            platform: platform::RealPlatform::new(),
+            platform,
             pending: None,
             selected_server_addr: None,
         })
@@ -93,11 +95,12 @@ impl Client {
     /// Create from an already-validated config (tests, embeds).
     #[must_use]
     pub fn new_config(config: config::ClientConfig) -> Self {
+        let platform = platform::RealPlatform::new().with_reuse_adapter(config.reuse_adapter);
         Self {
             config,
             up: false,
             pump: None,
-            platform: platform::RealPlatform::new(),
+            platform,
             pending: None,
             selected_server_addr: None,
         }

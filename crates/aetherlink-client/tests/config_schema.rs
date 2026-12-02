@@ -55,6 +55,23 @@ fn nested_file_inherits_root_routing_and_tunnel() {
 }
 
 #[test]
+fn reuse_adapter_is_opt_in() {
+    let parse = |full: serde_json::Value| {
+        aetherlink_client::config::ClientConfig::parse(&serde_json::json!({
+            "client": {"server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!"},
+            "full_tunnel": full
+        }))
+        .expect("valid")
+    };
+    // Given: no key -> off (the default: adapter deleted as before).
+    assert!(!parse(serde_json::json!({})).reuse_adapter);
+    // ...explicit false stays off...
+    assert!(!parse(serde_json::json!({"reuse_adapter": false})).reuse_adapter);
+    // ...and true is the only way to keep the adapter across sessions.
+    assert!(parse(serde_json::json!({"reuse_adapter": true})).reuse_adapter);
+}
+
+#[test]
 fn routing_presets_are_validated_by_name() {
     let parse = |presets: serde_json::Value| {
         aetherlink_client::config::ClientConfig::parse(&serde_json::json!({

@@ -42,6 +42,11 @@ pub struct ClientConfig {
     /// Android: carve RFC1918 out of `0.0.0.0/0` (defaults to
     /// `full_tunnel.include_private_lan_direct`).
     pub android_lan_direct: bool,
+    /// Keep the Wintun adapter installed between sessions instead of deleting
+    /// and recreating it (`full_tunnel.reuse_adapter`, default `false`). Only
+    /// saves the create step in a long-lived host; the adapter is removed on
+    /// uninstall via `remove-adapter`.
+    pub reuse_adapter: bool,
 }
 
 fn required_str(doc: &serde_json::Value, field: &str) -> Result<String> {
@@ -181,6 +186,7 @@ impl ClientConfig {
             android_lan_direct: android.1,
             rules,
             ru_preset,
+            reuse_adapter: get_bool(full, "reuse_adapter", false),
         })
     }
 } // impl ClientConfig

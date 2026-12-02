@@ -77,6 +77,22 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 - [x] CI green on PR #22 (fmt, clippy, Rust tests Linux+Windows, .NET GUI suite, Android .so/clippy/Kotlin L1, contracts); live dead-peer check on a VPS still pending
 - [x] Host forms enforce the 16-byte PSK floor before connecting (Windows GUI `EndpointRules`, Android `ConfigCodec`)
 
+### Phase 25: Windows connect speed (DEC-026, P1–P8)
+
+- [x] P1 — per-step `timing:` under `AETHERLINK_DEBUG`, unified `run_output`, `scripts/measure_connect.ps1`
+- [x] P2 — connect before mutating, heal stale DNS before resolve, one resolve, IPv4-only `connect_any`, `selected_server_addr`
+- [x] P3 — `validate=no` for forced/restored DNS + explicit `dns_add_args`
+- [x] P4 — IPv6 firewall rule by name, firewall reachability precheck, `-NoLogo`
+- [x] P5 — single-pass snapshot + `iface_name_in`
+- [x] P6 — `BRINGUP_ATTEMPTS` / `bringup_backoff` for Wintun and `netsh`
+- [x] P7a — overlap TCP/TLS/AUTH with platform bring-up; pin waits for the winner before the default switch
+- [x] P8a — fixed adapter UUIDv4 + create retry/fallback
+- [x] P8b — opt-in adapter reuse, `aether_adapter_remove`, CLI `remove-adapter`, uninstall hook
+- [ ] P7b — async IPv6 block: deferred until an L3 run shows the block step > ~500 ms (`docs/CONNECT_TIMING.md`)
+- [ ] P10 — GUI "up before egress": owner decision, not started
+- [ ] L3 matrix (clean/stale/wrong PSK, profile/GUID count, process count): **PENDING** — no VPS/config/client build in this environment
+- [ ] P9 — moved to `PLAN_IPHELPER_WINDOWS.md`
+
 ### Phase 22: CI gates (DEC-023)
 
 - [x] **Every gate measured before being made blocking** (probe workflow, then removed)

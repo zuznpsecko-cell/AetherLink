@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use aetherlink_netstack::tun::{bringup_backoff, previous_gateway, RestoreOp};
+use aetherlink_netstack::tun::{bringup_backoff, previous_gateway, RestoreOp, ReusableAdapter};
 use aetherlink_netstack::tun::{rollback_plan, Route, Snapshot, BRINGUP_ATTEMPTS};
 
 use crate::{ClientError, Result};
@@ -178,6 +178,10 @@ pub struct RealPlatform {
     /// Physical gateway captured at snapshot time; the sink for lazy
     /// domain-direct `/32` routes installed by the DNS split.
     up_gateway: Option<Ipv4Addr>,
+    /// `full_tunnel.reuse_adapter`: keep the adapter between sessions.
+    reuse_adapter: bool,
+    /// Adapter parked by `drop_tun` for the next `tun_up` (reuse only).
+    parked_adapter: Option<ReusableAdapter>,
 }
 
 impl RealPlatform {
@@ -185,6 +189,13 @@ impl RealPlatform {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Opt into keeping the Wintun adapter between sessions.
+    #[must_use]
+    pub fn with_reuse_adapter(mut self, reuse: bool) -> Self {
+        self.reuse_adapter = reuse;
+        self
     }
 }
 
@@ -358,6 +369,20 @@ impl RealPlatform {
                     let iface = mutex
                         .into_inner()
                         .map_err(|_| ClientError::PlatformError("tun lock poisoned".to_string()))?;
+                    if self.reuse_adapter {
+                        // End the session only: the pooled adapter skips the
+                        // expensive create + friendly-name sync next time.
+                        return iface
+                            .park()
+                            .map(|parked| {
+                                aetherlink_netstack::debug_log(&format!(
+                                    "tun_down: parked adapter '{}' for reuse",
+                                    parked.name()
+                                ));
+                                self.parked_adapter = Some(parked);
+                            })
+                            .map_err(ClientError::from);
+                    }
                     iface.delete().map_err(|e| {
                         let e = ClientError::PlatformError(format!("tun down: {e}"));
                         aetherlink_netstack::debug_log(&format!("{e}"));
@@ -427,10 +452,24 @@ impl Platform for RealPlatform {
 
     fn tun_up(&mut self, name: &str, addr: Ipv4Addr, mtu: u32) -> Result<()> {
         let tun_started = std::time::Instant::now();
-        // Open first: the session must be alive while netsh works below,
-        // and the handle is stored (not dropped) so the device stays up.
-        let iface = aetherlink_netstack::tun::TunInterface::open(name)
-            .map_err(|e| ClientError::PlatformError(format!("tun open: {e}")))?;
+        // Reuse path: resume the session on the parked adapter, skipping the
+        // create and friendly-name sync entirely.
+        let iface = if self.reuse_adapter {
+            match self.parked_adapter.take() {
+                Some(parked) => parked
+                    .resume()
+                    .map_err(|e| ClientError::PlatformError(format!("tun open: {e}")))?,
+                None => aetherlink_netstack::tun::TunInterface::open(name)
+                    .map_err(|e| ClientError::PlatformError(format!("tun open: {e}")))?,
+            }
+        } else {
+            // A parked adapter must not leak when reuse turns out to be off.
+            if let Some(parked) = self.parked_adapter.take() {
+                let _ = parked.remove();
+            }
+            aetherlink_netstack::tun::TunInterface::open(name)
+                .map_err(|e| ClientError::PlatformError(format!("tun open: {e}")))?
+        };
         // A newborn wintun adapter is disabled: enable first, set metric and
         // MTU (so tcpip.sys does not inherit Wintun's default 65535 MTU), then
         // address it (/30 so pin/default-via-TUN resolve). A half-addressed
