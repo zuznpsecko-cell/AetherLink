@@ -6,6 +6,7 @@
 // stop while holding it), so it only reads the handle it was started with.
 // Changed is raised from any thread; subscribers must marshal to the UI thread.
 
+using System.Diagnostics;
 using System.Text.Json;
 using AetherLink.Interop;
 
@@ -59,15 +60,19 @@ internal sealed class TunnelService : ITunnelController, IDisposable
             LastError = "";
             PumpDead = false;
             StaleState = false;
+            var started = Stopwatch.StartNew();
             // Self-heal before touching the tunnel: a previous run may have
             // died before teardown and left routes/DNS in tunnel state, or —
             // with its state file already gone — our virtual resolver on the
             // physical adapter, which makes up() refuse until someone resets
             // it by hand. Idempotent and safe while down.
             HealBeforeUp();
+            var healMs = started.ElapsedMilliseconds;
+            GuiLog.Info($"pre-up self-heal finished in {healMs} ms");
             var handle = Native.aether_client_create(configJson);
             if (handle == nuint.Zero)
             {
+                GuiLog.Info($"client create failed after {started.ElapsedMilliseconds} ms total");
                 Fail(Native.LastError());
                 GuiLog.Error($"create failed: {LastError}");
                 return false;
@@ -75,9 +80,12 @@ internal sealed class TunnelService : ITunnelController, IDisposable
 
             // Busy (another call on the handle in flight) means the core did
             // nothing: retry briefly instead of failing the connect.
+            var coreStarted = Stopwatch.StartNew();
             var rc = CoreRecovery.RetryWhileBusy(() => Native.aether_client_up(handle));
+            var coreMs = coreStarted.ElapsedMilliseconds;
             if (rc != CoreCodes.Success)
             {
+                GuiLog.Info($"core up failed after {coreMs} ms, {started.ElapsedMilliseconds} ms total");
                 var err = Native.LastError();
                 StaleState = rc == CoreCodes.StaleState;
                 // Core already rolls routes/DNS back on failure; down+free
@@ -95,7 +103,7 @@ internal sealed class TunnelService : ITunnelController, IDisposable
             IsUp = true;
             ServerLabel = serverLabel;
             StatusText = "Up";
-            GuiLog.Info($"tunnel up ({serverLabel})");
+            GuiLog.Info($"tunnel up ({serverLabel}) in {coreMs} ms core, {started.ElapsedMilliseconds} ms total (pre-heal {healMs} ms)");
             StartPolling(handle);
         }
 
