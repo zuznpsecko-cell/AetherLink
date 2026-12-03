@@ -71,15 +71,22 @@ stay **PENDING** because this environment still has no VPS and no
 | P5 | Single-pass snapshot (`route print` + `ipconfig /all`) | `windows_net` 20/20 (incl. live single-pass), `up_down` 20/20 | PENDING |
 | P6 | `BRINGUP_ATTEMPTS` + `bringup_backoff` (50…1000 ms, 5.55 s budget) | netstack 13/13 + 13 unit, client tests green | PENDING |
 | P7a | `bring_up_concurrent` overlaps TCP/TLS/AUTH with setup | `connect_overlap` 3/3, `connect_first` 8/8, `up_down` 20/20 | PENDING |
-| P7b | Async IPv6 block | **not implemented** | see below |
+| P7b | Async IPv6 block (`begin`/`wait`, joined before the default route) | `up_down` 21/21, client suite green (2 admin tests skipped) | PENDING |
 | P8a | Fixed Wintun adapter UUIDv4 + create retry/fallback | netstack `adapter_guid_is_a_stable_uuid_v4` | PENDING (profile count) |
 | P8b | Opt-in adapter reuse + `aether_adapter_remove` + `remove-adapter` | `config_schema` 6/6, `ffi_surface` 6/6 | PENDING |
 
-**Why P7b is skipped.** The plan makes it conditional on the P4 IPv6 block
-step taking more than ~500 ms on a live machine (then it moves off the critical
-path). Without a VPS/admin run that number cannot be measured, so implementing
-it would be guessing. It is recorded here instead; the plan itself stays the
-source of truth.
+**Why P7b was implemented without a VPS.** The plan made it conditional on
+the P4 IPv6 block taking more than ~500 ms. A local read-only measurement of
+the same script's fixed cost (`powershell.exe -NoProfile -NonInteractive
+-NoLogo` + `Get-NetFirewallProfile -PolicyStore ActiveStore`) took
+**807–913 ms** over five runs; bare PowerShell startup is 171–267 ms and one
+`netsh` call 58–83 ms. The block step therefore cannot be below the threshold
+even before creating the rule. `up` now spawns the PowerShell right after the
+journal, brings up TUN/pin/direct routes while it runs, and joins it before
+`default_via_tun` (the first egress switch). A failed join is a full rollback;
+`failed()` joins a still-running child before replaying `Ipv6Block`, and
+`RealPlatform::drop` kills one left by a panic. The live L3 confirmation
+(`timing: ipv6_block` vs `timing: ipv6_wait`) is still PENDING.
 
 **P8b measurement.** The flag is off by default. On a host with it enabled the
 expected win is one create + friendly-name sync per reconnect; the L3 check is
@@ -94,7 +101,7 @@ expected win is one create + friendly-name sync per reconnect; the L3 check is
 - `cargo test -p aetherlink-netstack --lib`: 2/2.
 - `cargo test -p aetherlink-client --test connect_first`: 8/8.
 - `cargo test -p aetherlink-client --test connect`: 6/6.
-- `cargo test -p aetherlink-client --test up_down`: 20/20.
+- `cargo test -p aetherlink-client --test up_down`: 21/21.
 - `dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release`: 110/110.
 - `cargo build --locked --release -p aetherlink-ffi`: ok.
 - Full `cargo test -p aetherlink-client` passes in this environment except

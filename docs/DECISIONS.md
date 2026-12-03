@@ -1324,10 +1324,17 @@ with the same gates:
   snapshots, blocks IPv6, creates the TUN and installs direct rules. The pin
   step waits for the winner, still before `default_via_tun`; the helper thread
   is always joined, so a failed setup leaves no socket behind.
-- **P7b — async IPv6 block: deferred.** It only pays off if the P4 block step
-  exceeds ~500 ms on a live machine. That measurement is unavailable in this
-  environment, so the phase is not implemented; the reason is recorded in
-  `docs/CONNECT_TIMING.md`.
+- **P7b — async IPv6 block.** Measured locally (read-only, before any live L3
+  run): the block script's fixed cost (`powershell.exe -NoProfile
+  -NonInteractive -NoLogo` + `Get-NetFirewallProfile -PolicyStore ActiveStore`)
+  is **807–913 ms** over five runs, above the ~500 ms threshold. `up` now
+  spawns the firewall child right after journalling `Ipv6Block`
+  (`block_ipv6_begin`), brings up the TUN and the pin/direct routes while it
+  runs, and joins it (`block_ipv6_wait`) before `default_via_tun`. A failed
+  join is a full rollback; `failed()` joins a still-running child before
+  replaying `Ipv6Block`, so PowerShell can never create the rule after the
+  unblock; `RealPlatform::drop` kills a child left by a panic. The live L3
+  confirmation (`timing: ipv6_block` vs `timing: ipv6_wait`) is `PENDING`.
 - **P8a — stable adapter GUID.** `AETHER_ADAPTER_GUID =
   0x07d1_ebc5_ab49_47f2_97b5_3558_c980_3b31` (UUIDv4, generated once). Windows
   keys the network profile by adapter GUID, so a random GUID per `up` piled up

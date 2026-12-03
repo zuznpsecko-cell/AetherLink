@@ -88,7 +88,7 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 - [x] P7a — overlap TCP/TLS/AUTH with platform bring-up; pin waits for the winner before the default switch
 - [x] P8a — fixed adapter UUIDv4 + create retry/fallback
 - [x] P8b — opt-in adapter reuse, `aether_adapter_remove`, CLI `remove-adapter`, uninstall hook
-- [ ] P7b — async IPv6 block: deferred until an L3 run shows the block step > ~500 ms (`docs/CONNECT_TIMING.md`)
+- [x] P7b — async IPv6 block: `begin`/`wait`, joined before the default route; local fixed-cost measurement 807–913 ms (L3 timing PENDING)
 - [x] P10 — отклонено владельцем 2026-12-03: «Connected» до egress не нужен, важна общая длительность connect
 - [ ] L3 matrix (clean/stale/wrong PSK, profile/GUID count, process count): **PENDING** — no VPS/config/client build in this environment
 - [ ] P9 — moved to `PLAN_IPHELPER_WINDOWS.md`

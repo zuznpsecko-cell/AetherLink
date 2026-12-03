@@ -296,6 +296,32 @@ fn ipv6_block_is_journalled_before_tun_and_rolled_back_on_failure() {
 }
 
 #[test]
+fn ipv6_block_is_joined_before_the_default_route() {
+    let path = temp_state("ipv6-wait");
+    let _ = std::fs::remove_file(&path);
+    let mut platform = FakePlatform::working(path.clone());
+    lifecycle::up(&mut platform, &test_config()).expect("up");
+    let log = platform.call_log();
+    let wait = log
+        .iter()
+        .position(|s| s == "wait:block_ipv6")
+        .expect("wait recorded");
+    let default = log
+        .iter()
+        .position(|s| s == "apply:default_via_tun")
+        .unwrap();
+    assert!(wait < default, "{log:?}");
+    lifecycle::down(&mut platform).expect("down");
+    assert!(!path.exists());
+
+    // A failed join must roll back everything, including the TUN.
+    let mut failing = FakePlatform::failing_at(Step::Ipv6Wait, path.clone());
+    assert!(lifecycle::up(&mut failing, &test_config()).is_err());
+    assert!(!failing.tun_exists());
+    assert!(!path.exists());
+}
+
+#[test]
 fn tunnel_ip_rule_never_becomes_direct_route() {
     let path = temp_state("tunnel-not-direct");
     let _ = std::fs::remove_file(&path);

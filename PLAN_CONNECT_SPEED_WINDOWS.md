@@ -518,7 +518,12 @@ DoD: тесты зелёные, замер в `docs/CONNECT_TIMING.md`, DEC-026 
 - `connect_thread_is_joined_on_platform_failure` — `failing_at(Step::TunUp)`, коннектор
   ещё работает → `up_full` возвращается только после join (флаг в коннекторе).
 
-### P7b. IPv6 block асинхронно (если после P4 шаг > ~500 мс)
+### P7b. IPv6 block асинхронно (если после P4 шаг > ~500 мс) — **сделано**
+
+Реализовано 2026-12-03: локальный замер той же PowerShell-команды без создания
+правила дал 807–913 мс (порог превышен с запасом). Теперь блок стартует сразу
+после журнала, а `up` делает TUN/pin/direct параллельно и ждёт его перед
+`default_via_tun`.
 
 - `Platform` trait: `fn block_ipv6_begin(&mut self) -> Result<()>` (по умолчанию = `block_ipv6`)
   и `fn block_ipv6_wait(&mut self) -> Result<()>` (по умолчанию `Ok(())`).
@@ -694,16 +699,16 @@ L3 — после `uninstall.ps1` адаптер отсутствует (`Get-Ne
 
 ```text
 ## Отчёт: ускорение подключения Windows
-- Фазы выполнены: P0..P8. P9 вынесен в `PLAN_IPHELPER_WINDOWS.md`. Пропущены:
-  P7b — условная, нужен L3-замер шага IPv6-блока > ~500 мс (нет VPS/прав);
-  P10 — отклонено владельцем 2026-12-03 (не делать).
+- Фазы выполнены: P0..P8. P9 вынесен в `PLAN_IPHELPER_WINDOWS.md`.
+  P7b реализован 2026-12-03 после локального замера фиксированной стоимости
+  IPv6-блока (807–913 мс). P10 — отклонено владельцем 2026-12-03 (не делать).
 - Baseline T_up / T_fail (clean и stale): PENDING — нет VPS и elevated-среды,
   замеры не выдумывались.
 - Итог T_up / T_fail: PENDING по той же причине.
 - Таблица по шагам: docs/CONNECT_TIMING.md.
 - Тесты: целевые гейты зелёные — netstack 13 unit + 13 integration,
   client config_schema 6/6, connect 6/6, connect_first 8/8, connect_overlap 3/3,
-  up_down 20/20, windows_net 20/20, FFI ffi_surface 6/6; .NET 110/110;
+  up_down 21/21, windows_net 20/20, FFI ffi_surface 6/6; .NET 110/110;
   cargo fmt/clippy и release-сборка aetherlink-ffi чистые. Полный
   `cargo test --workspace` на этой машине упирается только в
   `cleanup_is_idempotent` и `client_down_stops_pump`: им нужен Administrator, а
@@ -722,6 +727,8 @@ L3 — после `uninstall.ps1` адаптер отсутствует (`Get-Ne
   · P6 — 10 попыток, backoff 50…1000 мс (5,55 с);
   · P7a — хуки `UpHooks`, `bring_up_concurrent`, `Pending<T>`; поток connect
     всегда join-ится;
+  · P7b — `block_ipv6_begin`/`block_ipv6_wait`, join перед `default_via_tun`;
+    локальная фиксированная стоимость 807–913 мс, L3-подтверждение PENDING;
   · P8a — фиксированный UUIDv4 GUID и 3 попытки, затем случайный;
   · P8b — `full_tunnel.reuse_adapter` по умолчанию false, GUI-переключателя нет
     (GUI сохраняет ключ), адаптер паркуется, удаление — `aether_adapter_remove`,

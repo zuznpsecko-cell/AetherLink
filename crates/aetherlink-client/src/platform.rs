@@ -26,6 +26,8 @@ pub enum Step {
     Resolve,
     /// IPv6 firewall protection.
     Ipv6Block,
+    /// Waiting for the async IPv6 firewall command.
+    Ipv6Wait,
     /// TUN device creation.
     TunUp,
     /// Server-IP pin route.
@@ -91,6 +93,22 @@ pub trait Platform: Send {
     /// Block outbound IPv6 before exposing an IPv4-only tunnel.
     fn block_ipv6(&mut self) -> Result<()> {
         Err(pending("block_ipv6"))
+    }
+
+    /// Start the IPv6 block without waiting for the firewall command.
+    ///
+    /// The default keeps old backends synchronous: begin runs [`Self::block_ipv6`]
+    /// and [`Self::block_ipv6_wait`] has nothing left to do.
+    fn block_ipv6_begin(&mut self) -> Result<()> {
+        self.block_ipv6()
+    }
+
+    /// Wait for a block started by [`Self::block_ipv6_begin`].
+    ///
+    /// Called before the default route switch, so a slow PowerShell never
+    /// sits on the critical path between the TUN and the pin/direct routes.
+    fn block_ipv6_wait(&mut self) -> Result<()> {
+        Ok(())
     }
 
     /// Create + address the TUN device.
@@ -182,6 +200,9 @@ pub struct RealPlatform {
     reuse_adapter: bool,
     /// Adapter parked by `drop_tun` for the next `tun_up` (reuse only).
     parked_adapter: Option<ReusableAdapter>,
+    /// Running `powershell.exe` that creates the IPv6 block rule (P7b).
+    /// Started before TUN bring-up and joined before the default route.
+    pending_ipv6: Option<std::process::Child>,
 }
 
 impl RealPlatform {
@@ -196,6 +217,17 @@ impl RealPlatform {
     pub fn with_reuse_adapter(mut self, reuse: bool) -> Self {
         self.reuse_adapter = reuse;
         self
+    }
+}
+
+impl Drop for RealPlatform {
+    fn drop(&mut self) {
+        // A panic between begin and wait must not leave PowerShell creating
+        // the firewall rule after the caller has already rolled back.
+        if let Some(mut child) = self.pending_ipv6.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -233,29 +265,34 @@ pub(crate) fn run_output(prog: &str, args: &[String]) -> Result<std::process::Ou
     Ok(out)
 }
 
+/// Build the short, locale-safe error for a failed child process.
+fn failed_output(prog: &str, out: &std::process::Output) -> ClientError {
+    // netsh diagnostics go to stdout in the OEM page (cp866 here):
+    // decode properly or the message is mojibake.
+    let tail = |b: &[u8]| {
+        windows::decode_cmd_output(b)
+            .chars()
+            .take(500)
+            .collect::<String>()
+    };
+    aetherlink_netstack::debug_log(&format!(
+        "run failed: {prog} status={} out={} err={}",
+        out.status,
+        tail(&out.stdout),
+        tail(&out.stderr)
+    ));
+    ClientError::PlatformError(format!(
+        "{prog} failed: out={} err={}",
+        tail(&out.stdout),
+        tail(&out.stderr)
+    ))
+}
+
 /// Run a command, returning stdout or a named error (both streams kept short).
 fn run(prog: &str, args: &[String]) -> Result<String> {
     let out = run_output(prog, args)?;
     if !out.status.success() {
-        // netsh diagnostics go to stdout in the OEM page (cp866 here):
-        // decode properly or the message is mojibake.
-        let tail = |b: &[u8]| {
-            windows::decode_cmd_output(b)
-                .chars()
-                .take(500)
-                .collect::<String>()
-        };
-        aetherlink_netstack::debug_log(&format!(
-            "run failed: {prog} status={} out={} err={}",
-            out.status,
-            tail(&out.stdout),
-            tail(&out.stderr)
-        ));
-        return Err(ClientError::PlatformError(format!(
-            "{prog} failed: out={} err={}",
-            tail(&out.stdout),
-            tail(&out.stderr)
-        )));
+        return Err(failed_output(prog, &out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -444,10 +481,47 @@ impl Platform for RealPlatform {
         windows::read_dns()
     }
     fn block_ipv6(&mut self) -> Result<()> {
+        self.block_ipv6_begin()?;
+        self.block_ipv6_wait()
+    }
+
+    fn block_ipv6_begin(&mut self) -> Result<()> {
         if !cfg!(windows) {
             return Err(pending("IPv6 protection is implemented on Windows only"));
         }
-        run("powershell.exe", &windows::ipv6_block_args()).map(|_| ())
+        if self.pending_ipv6.is_some() {
+            return Err(ClientError::PlatformError(
+                "IPv6 block is already running".to_string(),
+            ));
+        }
+        let args = windows::ipv6_block_args();
+        aetherlink_netstack::debug_log(&format!("run: powershell.exe {}", args.join(" ")));
+        let child = background_command("powershell.exe")
+            .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| ClientError::PlatformError(format!("spawn powershell.exe: {e}")))?;
+        self.pending_ipv6 = Some(child);
+        Ok(())
+    }
+
+    fn block_ipv6_wait(&mut self) -> Result<()> {
+        let Some(child) = self.pending_ipv6.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        let out = child
+            .wait_with_output()
+            .map_err(|e| ClientError::PlatformError(format!("wait powershell.exe: {e}")))?;
+        aetherlink_netstack::debug_log(&format!(
+            "run-done: powershell.exe {}ms",
+            started.elapsed().as_millis()
+        ));
+        if !out.status.success() {
+            return Err(failed_output("powershell.exe", &out));
+        }
+        Ok(())
     }
 
     fn tun_up(&mut self, name: &str, addr: Ipv4Addr, mtu: u32) -> Result<()> {
@@ -792,6 +866,7 @@ pub struct FakePlatform {
     state_path: PathBuf,
     resolved: Vec<IpAddr>,
     observer: Option<FakeObserver>,
+    pending_ipv6: bool,
 }
 
 impl FakePlatform {
@@ -815,6 +890,7 @@ impl FakePlatform {
             // Deterministic TEST-NET documentation address.
             resolved: vec!["93.184.216.34".parse().expect("fixed test ip")],
             observer: None,
+            pending_ipv6: false,
         }
     }
 
@@ -941,6 +1017,21 @@ impl Platform for FakePlatform {
     fn block_ipv6(&mut self) -> Result<()> {
         self.fail(Step::Ipv6Block)?;
         self.record("apply:block_ipv6");
+        Ok(())
+    }
+
+    fn block_ipv6_begin(&mut self) -> Result<()> {
+        self.block_ipv6()?;
+        self.pending_ipv6 = true;
+        Ok(())
+    }
+
+    fn block_ipv6_wait(&mut self) -> Result<()> {
+        if !std::mem::take(&mut self.pending_ipv6) {
+            return Ok(());
+        }
+        self.fail(Step::Ipv6Wait)?;
+        self.record("wait:block_ipv6");
         Ok(())
     }
 

@@ -354,6 +354,10 @@ fn up_with_server_hooked(
         .map_err(ClientError::from)
     };
     let failed = |platform: &mut dyn Platform, applied: &[AppliedChange]| {
+        // An IPv6 block started before TUN setup may still be running. Join it
+        // before replaying Ipv6Block: remove-by-name is only safe once the
+        // PowerShell can no longer create the rule after the removal.
+        let _ = platform.block_ipv6_wait();
         let state = UpState {
             snapshot: snap.clone(),
             applied: applied.to_vec(),
@@ -372,11 +376,12 @@ fn up_with_server_hooked(
         return Err(e);
     }
     let ipv6_started = Instant::now();
-    if let Err(e) = platform.block_ipv6() {
+    // P7b: spawn the firewall command and let it run while the TUN and routes
+    // come up. It is joined before the default route, never skipped.
+    if let Err(e) = platform.block_ipv6_begin() {
         failed(platform, &applied);
         return Err(e);
     }
-    aetherlink_netstack::timing("ipv6_block", ipv6_started);
     if let Some(e) = (hooks.abort)() {
         failed(platform, &applied);
         return Err(e);
@@ -452,6 +457,15 @@ fn up_with_server_hooked(
         }
     }
     aetherlink_netstack::timing("direct_rules", direct_started);
+    // 6b. Join the IPv6 firewall command before any egress switch. It has
+    // been running since before `tun_up`, so normally only a tail remains.
+    let ipv6_wait_started = Instant::now();
+    if let Err(e) = platform.block_ipv6_wait() {
+        failed(platform, &applied);
+        return Err(e);
+    }
+    aetherlink_netstack::timing("ipv6_wait", ipv6_wait_started);
+    aetherlink_netstack::timing("ipv6_block", ipv6_started);
     // 7. Default into the tunnel.
     let default_started = Instant::now();
     if let Err(e) = (hooks.before_default)() {
