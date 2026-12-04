@@ -180,13 +180,17 @@ fn adapter_remove_validates_and_is_idempotent() {
     let first = unsafe { aether_adapter_remove(name.as_ptr()) };
     // Then: on a machine without the driver/dll staged (source checkout) the
     // call cannot run at all — skip the idempotency half rather than pretend.
+    // Off Windows there is no Wintun at all and `remove_adapter` reports the
+    // platform stub instead.
     if first != AetherError::Success as i32 {
         let err = unsafe { CStr::from_ptr(aether_last_error()) }.to_string_lossy();
-        assert!(
-            err.contains("wintun.dll"),
-            "unexpected remove failure: {err}"
-        );
-        eprintln!("skipped: wintun.dll not available ({err})");
+        let expected = if cfg!(windows) {
+            "wintun.dll"
+        } else {
+            "/dev/net/tun"
+        };
+        assert!(err.contains(expected), "unexpected remove failure: {err}");
+        eprintln!("skipped: adapter removal unavailable here ({err})");
         return;
     }
     // Absent adapter is success, and repeating it stays success.
