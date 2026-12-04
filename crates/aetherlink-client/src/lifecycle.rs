@@ -496,6 +496,21 @@ fn up_with_server_hooked(
         return Err(e);
     }
     aetherlink_netstack::debug_log("up: dns ok");
+    // 9. WiFi hotspot sharing the tunnelled traffic (Linux only; last so
+    // the TUN its NAT points into is already up, and rollback stops the
+    // hotspot first while that TUN still exists).
+    if config.hotspot.enabled {
+        applied.push(AppliedChange::HotspotUp);
+        if let Err(e) = persist(&applied, tun_ifindex) {
+            failed(platform, &applied);
+            return Err(e);
+        }
+        if let Err(e) = platform.hotspot_up(&config.hotspot) {
+            failed(platform, &applied);
+            return Err(e);
+        }
+        aetherlink_netstack::debug_log("up: hotspot ok");
+    }
     aetherlink_netstack::timing("up_total", up_started);
     Ok(())
 }
@@ -658,6 +673,9 @@ impl<T> Pending<T> {
 /// (never silent) under `AETHERLINK_DEBUG`.
 pub fn down(platform: &mut dyn Platform) -> Result<()> {
     let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    // Hotspot first: its NAT points into the TUN, so stop sharing before
+    // the device goes away (no-op when no sidecar was ever written).
+    let _ = platform.hotspot_down();
     let path = platform.state_path();
     match UpState::load(&path) {
         Ok(state) => {

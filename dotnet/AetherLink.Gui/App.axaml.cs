@@ -43,15 +43,29 @@ public partial class App : Application
             // the machine is offline until someone runs a manual restore.
             // ProcessExit gets only ~2s from the runtime: keep the wait short.
             AppDomain.CurrentDomain.ProcessExit += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
-            Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
-
-            _tray = new TrayIcon
+            if (OperatingSystem.IsWindows())
             {
-                Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://AetherLink.Gui/Assets/aetherlink.ico"))),
-                ToolTipText = "AetherLink",
-                Menu = BuildTrayMenu(window),
-            };
-            TrayIcon.SetIcons(this, new TrayIcons { _tray });
+                // SessionEnding exists on both TFMs (package reference) but
+                // only fires — and only works — on Windows.
+                Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => _vm?.Shutdown(TimeSpan.FromSeconds(2));
+            }
+
+            try
+            {
+                // Tray support is best-effort (some Wayland setups refuse
+                // status icons); the window itself stays fully usable.
+                _tray = new TrayIcon
+                {
+                    Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://AetherLink.Gui/Assets/aetherlink.ico"))),
+                    ToolTipText = "AetherLink",
+                    Menu = BuildTrayMenu(window),
+                };
+                TrayIcon.SetIcons(this, new TrayIcons { _tray });
+            }
+            catch (Exception ex)
+            {
+                GuiLog.Warn($"tray unavailable: {ex.Message}");
+            }
         }
 
         base.OnFrameworkInitializationCompleted();

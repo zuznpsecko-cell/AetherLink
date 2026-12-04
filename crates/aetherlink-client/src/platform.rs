@@ -8,6 +8,9 @@
 
 /// Windows capture/apply helpers (pure parsers + thin `route`/`netsh` builders).
 pub mod windows;
+/// Linux capture/apply helpers (`ip`, resolv.conf, nmcli hotspot): compiled
+/// on every target like `windows` so call sites stay `cfg!`-runtime splits.
+pub mod linux;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use aetherlink_netstack::tun::{bringup_backoff, previous_gateway, RestoreOp, ReusableAdapter};
 use aetherlink_netstack::tun::{rollback_plan, Route, Snapshot, BRINGUP_ATTEMPTS};
 
+use crate::config::HotspotConfig;
 use crate::{ClientError, Result};
 
 /// Bring-up step, for fault injection in tests.
@@ -38,6 +42,8 @@ pub enum Step {
     DefaultViaTun,
     /// DNS forcing.
     DnsForce,
+    /// WiFi hotspot sharing the tunnelled traffic (Linux).
+    Hotspot,
     /// Restore failure injection.
     Restore,
 }
@@ -147,6 +153,19 @@ pub trait Platform: Send {
     /// while cleanup itself has nothing to replay.
     fn reset_dns_dhcp(&mut self, _iface: &str) -> Result<()> {
         Err(pending("reset_dns_dhcp"))
+    }
+
+    /// Start the WiFi hotspot sharing the tunnelled traffic (default: not
+    /// supported here — only the Linux backend runs NetworkManager).
+    fn hotspot_up(&mut self, _hotspot: &HotspotConfig) -> Result<()> {
+        let msg = "hotspot requires Linux (NetworkManager nmcli)".to_string();
+        Err(ClientError::PlatformError(msg))
+    }
+
+    /// Stop the hotspot again. Default: nothing to do (no sidecar was ever
+    /// written), so legacy platforms keep their cleanup path unchanged.
+    fn hotspot_down(&mut self) -> Result<()> {
+        Ok(())
     }
 
     /// Restore a snapshot (default: pending).
@@ -289,7 +308,9 @@ fn failed_output(prog: &str, out: &std::process::Output) -> ClientError {
 }
 
 /// Run a command, returning stdout or a named error (both streams kept short).
-fn run(prog: &str, args: &[String]) -> Result<String> {
+///
+/// `pub(crate)` for the hotspot backend, which lives outside this module.
+pub(crate) fn run(prog: &str, args: &[String]) -> Result<String> {
     let out = run_output(prog, args)?;
     if !out.status.success() {
         return Err(failed_output(prog, &out));
@@ -302,7 +323,6 @@ fn run(prog: &str, args: &[String]) -> Result<String> {
 /// The DNS split runs inside the pump thread after `up` has already written
 /// the initial recovery log, so the new route is appended to that same file:
 /// `down`/`force_cleanup` replay it like any bring-up direct route.
-#[cfg(windows)]
 pub(crate) fn add_runtime_direct(
     ip: Ipv4Addr,
     via: Ipv4Addr,
@@ -311,8 +331,15 @@ pub(crate) fn add_runtime_direct(
     use aetherlink_netstack::tun::{AppliedChange, UpState};
 
     let dest = format!("{ip}/32");
-    let args = windows::route_add_args(&dest, &via.to_string())?;
-    tolerate_exists(run("route", &args), &format!("split {dest}"))?;
+    if cfg!(target_os = "linux") {
+        tolerate_exists(
+            run("ip", &linux::route_add_args(&dest, &via.to_string())),
+            &format!("split {dest}"),
+        )?;
+    } else {
+        let args = windows::route_add_args(&dest, &via.to_string())?;
+        tolerate_exists(run("route", &args), &format!("split {dest}"))?;
+    }
     match UpState::load(state_path) {
         Ok(mut state) => {
             let entry = AppliedChange::DirectRoute(dest);
@@ -453,6 +480,9 @@ impl Platform for RealPlatform {
     }
 
     fn snapshot(&mut self) -> Result<Snapshot> {
+        if cfg!(target_os = "linux") {
+            return linux::snapshot(self);
+        }
         // Single pass: one `route print` + one `ipconfig /all` feed both the
         // route table and the adapter name/DNS (previously 8 child processes).
         let table = windows::read_route_table()?;
@@ -476,6 +506,9 @@ impl Platform for RealPlatform {
     }
 
     fn dns_servers(&mut self) -> Result<Vec<String>> {
+        if cfg!(target_os = "linux") {
+            return linux::dns_servers();
+        }
         // One `ipconfig /all`, no `route print`: the stale-DNS heal must be
         // cheap and must not look like a snapshot.
         windows::read_dns()
@@ -486,6 +519,9 @@ impl Platform for RealPlatform {
     }
 
     fn block_ipv6_begin(&mut self) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return linux::block_ipv6_begin(self);
+        }
         if !cfg!(windows) {
             return Err(pending("IPv6 protection is implemented on Windows only"));
         }
@@ -507,6 +543,10 @@ impl Platform for RealPlatform {
     }
 
     fn block_ipv6_wait(&mut self) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            // The `ip -6 route add` above ran synchronously; nothing pending.
+            return Ok(());
+        }
         let Some(child) = self.pending_ipv6.take() else {
             return Ok(());
         };
@@ -544,6 +584,34 @@ impl Platform for RealPlatform {
             aetherlink_netstack::tun::TunInterface::open(name)
                 .map_err(|e| ClientError::PlatformError(format!("tun open: {e}")))?
         };
+        if cfg!(target_os = "linux") {
+            // TUNSETIFF already named the device; address it (/30 so
+            // pin/default-via-TUN resolve) and bring it up, MTU included.
+            // A parked interface may still carry the address from the last
+            // session, so "already exists" converges instead of failing.
+            let addr_args = vec![
+                "addr".to_string(),
+                "add".to_string(),
+                format!("{addr}/30"),
+                "dev".to_string(),
+                name.to_string(),
+            ];
+            tolerate_exists(run("ip", &addr_args), &format!("tun addr {name}"))?;
+            let mtu_args = vec![
+                "link".to_string(),
+                "set".to_string(),
+                "dev".to_string(),
+                name.to_string(),
+                "up".to_string(),
+                "mtu".to_string(),
+                mtu.to_string(),
+            ];
+            tolerate_exists(run("ip", &mtu_args), &format!("tun up {name}"))?;
+            self.tun = Some(Arc::new(Mutex::new(iface)));
+            aetherlink_netstack::debug_log(&format!("tun_up: {name} session held"));
+            aetherlink_netstack::timing("tun_up_total", tun_started);
+            return Ok(());
+        }
         // A newborn wintun adapter is disabled: enable first, set metric and
         // MTU (so tcpip.sys does not inherit Wintun's default 65535 MTU), then
         // address it (/30 so pin/default-via-TUN resolve). A half-addressed
@@ -626,8 +694,15 @@ impl Platform for RealPlatform {
                 ));
             }
         };
-        let args = windows::route_add_args(&dest, &via.to_string())?;
-        tolerate_exists(run("route", &args), &format!("pin {dest}"))?;
+        if cfg!(target_os = "linux") {
+            tolerate_exists(
+                run("ip", &linux::route_add_args(&dest, &via.to_string())),
+                &format!("pin {dest}"),
+            )?;
+        } else {
+            let args = windows::route_add_args(&dest, &via.to_string())?;
+            tolerate_exists(run("route", &args), &format!("pin {dest}"))?;
+        }
         self.added_routes.push((dest, via.to_string()));
         Ok(())
     }
@@ -646,8 +721,15 @@ impl Platform for RealPlatform {
                 "ip ranges unsupported, split it: {dest}"
             )));
         };
-        let args = windows::route_add_args(&cidr, &via.to_string())?;
-        tolerate_exists(run("route", &args), &format!("route {cidr}"))?;
+        if cfg!(target_os = "linux") {
+            tolerate_exists(
+                run("ip", &linux::route_add_args(&cidr, &via.to_string())),
+                &format!("route {cidr}"),
+            )?;
+        } else {
+            let args = windows::route_add_args(&cidr, &via.to_string())?;
+            tolerate_exists(run("route", &args), &format!("route {cidr}"))?;
+        }
         self.added_routes.push((cidr, via.to_string()));
         Ok(())
     }
@@ -657,6 +739,22 @@ impl Platform for RealPlatform {
         // it and without metric wars. Bound to the TUN ifIndex: without `if`
         // Windows pins the gateway to the physical NIC (seen live).
         let gw = crate::lifecycle::VIRTUAL_DNS_IP;
+        if cfg!(target_os = "linux") {
+            let dev = self
+                .tun
+                .as_ref()
+                .and_then(|t| t.lock().ok())
+                .map(|guard| guard.name().to_string())
+                .ok_or_else(|| {
+                    ClientError::PlatformError("no live TUN for default route".to_string())
+                })?;
+            for dest in ["0.0.0.0/1", "128.0.0.0/1"] {
+                let args = linux::route_add_via_dev_args(dest, &gw.to_string(), &dev);
+                tolerate_exists(run("ip", &args), &format!("default-via-tun {dest}"))?;
+                self.added_routes.push((dest.to_string(), gw.to_string()));
+            }
+            return Ok(());
+        }
         let ifindex = self.tun_ifindex().ok_or_else(|| {
             ClientError::PlatformError("no live TUN for default route".to_string())
         })?;
@@ -669,6 +767,9 @@ impl Platform for RealPlatform {
     }
 
     fn force_dns(&mut self, dns_ip: Ipv4Addr) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return linux::force_dns(&self.state_path(), dns_ip);
+        }
         let iface = self.default_iface()?;
         aetherlink_netstack::debug_log(&format!("force_dns: {dns_ip} on {iface}"));
         let args = windows::dns_set_args(&iface, &dns_ip.to_string());
@@ -677,6 +778,9 @@ impl Platform for RealPlatform {
     }
 
     fn reset_dns_dhcp(&mut self, iface: &str) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return linux::reset_dns_dhcp(&self.state_path());
+        }
         let iface = if iface.is_empty() {
             self.default_iface()?
         } else {
@@ -687,7 +791,25 @@ impl Platform for RealPlatform {
         Ok(())
     }
 
+    fn hotspot_up(&mut self, hotspot: &HotspotConfig) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return crate::hotspot::up(&self.state_path(), hotspot);
+        }
+        let msg = "hotspot requires Linux (NetworkManager nmcli)".to_string();
+        Err(ClientError::PlatformError(msg))
+    }
+
+    fn hotspot_down(&mut self) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return crate::hotspot::down(&self.state_path());
+        }
+        Ok(())
+    }
+
     fn restore(&mut self, snap: &Snapshot) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return linux::restore(self, snap);
+        }
         // Remove what we added, strict reverse; best-effort per op so one
         // stuck route cannot block DNS restoration.
         let mut added = std::mem::take(&mut self.added_routes);
@@ -710,6 +832,9 @@ impl Platform for RealPlatform {
     /// op, but every outcome is traced; joined issues come back as `Err` so
     /// `down` can log them instead of swallowing silently.
     fn restore_applied(&mut self, state: &aetherlink_netstack::tun::UpState) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return linux::restore_applied(self, state);
+        }
         let snap = &state.snapshot;
         let mut issues: Vec<String> = Vec::new();
         for op in rollback_plan(&state.applied) {
@@ -794,6 +919,11 @@ impl Platform for RealPlatform {
                         self.restore_dns_on(&state.dns_iface, servers)
                     }
                 }
+                RestoreOp::StopHotspot => {
+                    // No hotspot backend here: the default is a no-op that
+                    // still converges if a sidecar ever appears.
+                    self.hotspot_down()
+                }
             };
             match r {
                 Ok(()) => aetherlink_netstack::debug_log(&format!("replay: {op:?} ok")),
@@ -867,6 +997,8 @@ pub struct FakePlatform {
     resolved: Vec<IpAddr>,
     observer: Option<FakeObserver>,
     pending_ipv6: bool,
+    /// Hotspot currently up (`hotspot_down` only logs when this is set).
+    hotspot: bool,
 }
 
 impl FakePlatform {
@@ -891,6 +1023,7 @@ impl FakePlatform {
             resolved: vec!["93.184.216.34".parse().expect("fixed test ip")],
             observer: None,
             pending_ipv6: false,
+            hotspot: false,
         }
     }
 
@@ -1084,6 +1217,22 @@ impl Platform for FakePlatform {
         Ok(())
     }
 
+    fn hotspot_up(&mut self, _hotspot: &HotspotConfig) -> Result<()> {
+        self.fail(Step::Hotspot)?;
+        self.hotspot = true;
+        self.record("apply:hotspot_up");
+        Ok(())
+    }
+
+    fn hotspot_down(&mut self) -> Result<()> {
+        // Only a hotspot that actually went up leaves a teardown record, so
+        // `applied_count` stays exact for configs without one.
+        if std::mem::take(&mut self.hotspot) {
+            self.record("apply:hotspot_down");
+        }
+        Ok(())
+    }
+
     fn restore(&mut self, snap: &Snapshot) -> Result<()> {
         self.fail(Step::Restore)?;
         self.routes = snap
@@ -1094,6 +1243,7 @@ impl Platform for FakePlatform {
         self.dns.clone_from(&snap.dns_servers);
         self.tun = false;
         self.pinned.clear();
+        self.hotspot = false;
         self.record("restore");
         Ok(())
     }

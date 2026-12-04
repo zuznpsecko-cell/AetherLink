@@ -9,9 +9,11 @@ pub mod smoltcp_wrapper;
 pub mod sockets;
 pub mod tun;
 
-/// Android TUN over a detached `VpnService` fd. Host tests exercise it
-/// through a fake `FdOps`; the real `libc` path exists only for Android.
-#[cfg(any(target_os = "android", test))]
+/// fd-backed TUN packet path: Android's detached `VpnService` fd and, on
+/// Linux, the `/dev/net/tun` descriptor opened by `TunInterface`. Host
+/// tests exercise it through a fake `FdOps`; the real `libc` path exists
+/// for Android and Linux.
+#[cfg(any(target_os = "android", target_os = "linux", test))]
 pub mod android_tun;
 
 pub use debug::{debug_enabled, debug_log, timing};

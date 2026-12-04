@@ -130,6 +130,21 @@
                     </DataGrid>
                 </DockPanel>
             </TabItem>
+            <TabItem Header="Hotspot" IsVisible="{Binding IsLinux}">
+                <ScrollViewer Margin="4">
+                    <StackPanel Spacing="8" MaxWidth="420" HorizontalAlignment="Left">
+                        <CheckBox Content="Share tunnelled traffic over WiFi"
+                                  IsChecked="{Binding HotspotEnabled}"
+                                  ToolTip.Tip="Creates a WiFi access point (NetworkManager) and NATs its clients through the tunnel." />
+                        <TextBlock Text="Network name (SSID)" />
+                        <TextBox Text="{Binding HotspotSsid}" />
+                        <TextBlock Text="Password (8–63 characters)" />
+                        <TextBox Text="{Binding HotspotPassword}" PasswordChar="*" />
+                        <TextBlock Text="Applies on the next Connect: the hotspot starts with the tunnel and stops with it."
+                                   FontSize="11" TextWrapping="Wrap" />
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
             <TabItem Header="Logs">
                 <DockPanel>
                     <Button DockPanel.Dock="Top" Content="Reload latest log"

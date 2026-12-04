@@ -7,29 +7,34 @@ VPN with userspace netstack. Single Rust core + thin FFI hosts (.NET/Android).
 | Component | Windows | Linux | Android |
 |-----------|---------|-------|---------|
 | Server (`AetherLink.Server`) | ✅ runs | ✅ runs (systemd, `docs/DEPLOY_UBUNTU.md`) | — |
-| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | ❌ not yet: `/dev/net/tun` open is not implemented | — |
+| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | ✅ runs (TUN via `/dev/net/tun`, rollback, WiFi-hotspot share) | — |
 | Android client | — | — | 🔄 core + Kotlin host wired end to end, CI-built APK; not yet run on a device |
 
 ## Run (server + client)
 
 Windows (client elevated): `.\scripts\run_server_windows.ps1`, `.\scripts\run_client_windows.ps1`
 
-Ubuntu: `./scripts/run_server_ubuntu.sh` runs the server. The client script
-`sudo ./scripts/run_client_ubuntu.sh` exists, but the client stops at `tun open`
-on Linux (TUN is Windows-only for now), so use a Windows client.
+Ubuntu: `./scripts/run_server_ubuntu.sh` runs the server, and
+`sudo ./scripts/run_client_ubuntu.sh` runs the CLI client (TUN + routing +
+optional WiFi hotspot). The GUI: `sudo ./scripts/run_gui_ubuntu.sh`.
 
 The server reads its TLS key as PKCS#8 (`BEGIN PRIVATE KEY`), PKCS#1
 (`BEGIN RSA PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`). If the listener
 dies, the host exits with code 1 so systemd restarts it (DEC-024).
 
-## GUI client (Windows, Avalonia)
+## GUI client (Windows + Linux, Avalonia)
 
 Tray icon + main window (status/egress IP, endpoint profiles, routing rules,
-logs). Thin host like the console client: same `aetherlink_core.dll`
-via FFI, no protocol code in C#. Requires admin at startup (TUN).
+logs). Thin host like the console client: same `aetherlink_core` library
+via FFI, no protocol code in C#. Requires admin/root at startup (TUN).
+On Linux the Hotspot tab shares the tunnelled traffic over WiFi.
 
 ```powershell
 .\scripts\run_gui_windows.ps1   # build + stage to dist/win-gui, then run AetherLink.Gui.exe
+```
+
+```bash
+sudo ./scripts/run_gui_ubuntu.sh   # build + stage to dist/ubuntu-gui, then run the GUI
 ```
 
 The Server tab keeps named endpoint profiles (name, address, SNI, PSK) with

@@ -96,6 +96,9 @@ pub enum AppliedChange {
     DefaultViaTun,
     /// System DNS overridden (previous servers carried for restore).
     DnsOverride(Vec<String>),
+    /// WiFi hotspot started (Linux). Journaled last so rollback stops it
+    /// first, while the TUN its NAT points into still exists.
+    HotspotUp,
 }
 
 /// One restore step (executed in plan order).
@@ -111,6 +114,8 @@ pub enum RestoreOp {
     TunDown(String),
     /// Restore previous DNS servers.
     RestoreDns(Vec<String>),
+    /// Stop the WiFi hotspot and remove its NAT/forwarding rules.
+    StopHotspot,
 }
 
 /// Plan rollback: strict reverse of application order so DNS/routes come
@@ -126,6 +131,7 @@ pub fn rollback_plan(log: &[AppliedChange]) -> Vec<RestoreOp> {
             AppliedChange::DirectRoute(dest) => RestoreOp::RemovePinnedRoute(dest.clone()),
             AppliedChange::DefaultViaTun => RestoreOp::RemoveDefaultViaTun,
             AppliedChange::DnsOverride(servers) => RestoreOp::RestoreDns(servers.clone()),
+            AppliedChange::HotspotUp => RestoreOp::StopHotspot,
         })
         .collect()
 }
@@ -204,6 +210,10 @@ pub struct TunInterface {
     /// (open-by-name is unreliable across runs; the handle is exact).
     #[cfg(windows)]
     adapter: Option<std::sync::Arc<wintun::Adapter>>,
+    /// Linux: fd-backed device (`TUNSETIFF` in `open_linux`). `None` after
+    /// `delete`/`park`; the interface exists exactly while this lives.
+    #[cfg(target_os = "linux")]
+    tun: Option<crate::android_tun::AndroidTun>,
 }
 
 impl std::fmt::Debug for TunInterface {
@@ -226,6 +236,10 @@ pub struct ReusableAdapter {
     mtu: u32,
     #[cfg(windows)]
     adapter: std::sync::Arc<wintun::Adapter>,
+    /// Linux: the live `/dev/net/tun` descriptor. Holding it keeps the
+    /// interface installed, which is exactly what "park" means on Windows.
+    #[cfg(target_os = "linux")]
+    tun: Option<crate::android_tun::AndroidTun>,
 }
 
 impl std::fmt::Debug for ReusableAdapter {
@@ -264,7 +278,19 @@ impl ReusableAdapter {
                 adapter: Some(self.adapter),
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let tun = self.tun.ok_or_else(|| {
+                NetstackError::TunError(format!("tun resume '{}': no device held", self.name))
+            })?;
+            crate::debug_log(&format!("tun resumed parked '{}'", self.name));
+            Ok(TunInterface {
+                name: self.name,
+                mtu: self.mtu,
+                tun: Some(tun),
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -289,7 +315,14 @@ impl ReusableAdapter {
                 ))),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            // Dropping the parked handle closes the descriptor; without
+            // IFF_PERSIST the kernel removes the interface with it.
+            crate::debug_log(&format!("tun parked '{}' removed", self.name));
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -353,10 +386,57 @@ impl TunInterface {
         config.validate()?;
         #[cfg(windows)]
         return Self::open_windows(config);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        return Self::open_linux(config);
+        #[cfg(not(any(windows, target_os = "linux")))]
         return Err(NetstackError::TunError(
             "need root/CAP_NET_ADMIN: /dev/net/tun ioctls land in the platform task".to_string(),
         ));
+    }
+
+    /// Linux open: `/dev/net/tun` + `TUNSETIFF` (`IFF_TUN | IFF_NO_PI`),
+    /// handing the descriptor to the shared fd packet path. Needs
+    /// CAP_NET_ADMIN; both failure modes name the missing privilege so the
+    /// unprivileged-probe contract stays honest.
+    #[cfg(target_os = "linux")]
+    fn open_linux(config: &TunConfig) -> Result<Self> {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open("/dev/net/tun")
+            .map_err(|e| {
+                NetstackError::TunError(format!(
+                    "open /dev/net/tun (need root/CAP_NET_ADMIN privilege): {e}"
+                ))
+            })?;
+        // Zeroed `ifreq`: name into `ifr_name`, flags into the union slot.
+        let mut ifr: libc::ifreq = unsafe { std::mem::zeroed() };
+        for (slot, byte) in ifr.ifr_name.iter_mut().zip(config.name.as_bytes()) {
+            *slot = *byte as libc::c_char;
+        }
+        ifr.ifr_ifru.ifr_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::TUNSETIFF, &mut ifr) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(NetstackError::TunError(format!(
+                "TUNSETIFF {} (need root/CAP_NET_ADMIN privilege): {err}",
+                config.name
+            )));
+        }
+        let tun = unsafe {
+            crate::android_tun::AndroidTun::attach(file.into_raw_fd(), config.mtu as usize)
+        }
+        .map_err(|e| NetstackError::TunError(format!("tun attach {}: {e}", config.name)))?;
+        crate::debug_log(&format!("tun '{}' opened (/dev/net/tun)", config.name));
+        Ok(Self {
+            name: config.name.clone(),
+            mtu: config.mtu,
+            tun: Some(tun),
+        })
     }
 
     /// Windows open: load wintun.dll (next to the exe, then CWD), open or
@@ -489,6 +569,12 @@ fn create_adapter(lib: &wintun::Wintun, name: &str) -> Result<std::sync::Arc<win
 }
 
 impl TunInterface {
+    /// Name of the live interface (`dev {name}` targets on Linux).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Win32 interface index of the held adapter (for `route ... if N`
     /// egress binding: Windows otherwise pins TUN-gatewayed routes to the
     /// physical NIC and traffic bypasses the tunnel — seen live).
@@ -501,7 +587,22 @@ impl TunInterface {
                 .get_adapter_index()
                 .map_err(|e| NetstackError::TunError(format!("adapter index: {e}")))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let c_name = std::ffi::CString::new(self.name.as_str())
+                .map_err(|e| NetstackError::TunError(format!("iface name: {e}")))?;
+            let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+            if idx == 0 {
+                let err = std::io::Error::last_os_error();
+                Err(NetstackError::TunError(format!(
+                    "if_nametoindex {}: {err}",
+                    self.name
+                )))
+            } else {
+                Ok(idx)
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -531,7 +632,21 @@ impl TunInterface {
                 adapter,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            // Keeping the descriptor open keeps the interface installed; the
+            // session simply moves into the parked handle.
+            let tun = self.tun.take().ok_or_else(|| {
+                NetstackError::TunError(format!("tun park '{}': no device held", self.name))
+            })?;
+            crate::debug_log(&format!("tun parked '{}' (fd kept open)", self.name));
+            Ok(ReusableAdapter {
+                name: self.name.clone(),
+                mtu: self.mtu,
+                tun: Some(tun),
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -563,7 +678,14 @@ impl TunInterface {
                 None => Ok(()),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            // Dropping the fd-backed handle closes the descriptor; without
+            // IFF_PERSIST the kernel removes the interface with it.
+            crate::debug_log(&format!("tun '{}' device closed", self.name));
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -597,7 +719,16 @@ impl TunPackets for TunInterface {
                     NetstackError::TunError(format!("wintun recv: {e}"))
                 })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            // The fd path already maps EAGAIN to `Ok(None)` and validates
+            // framing, so the pump sees the same contract as on Android.
+            self.tun
+                .as_mut()
+                .ok_or_else(|| NetstackError::TunError("tun not open".to_string()))?
+                .try_recv()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             Err(NetstackError::TunError(
@@ -628,7 +759,14 @@ impl TunPackets for TunInterface {
             }
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            self.tun
+                .as_mut()
+                .ok_or_else(|| NetstackError::TunError("tun not open".to_string()))?
+                .send_packet(pkt)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = pkt;
             let _ = self;
@@ -693,7 +831,14 @@ pub fn remove_adapter(name: &str) -> Result<()> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Nothing persistent to remove: the interface vanishes with its
+        // descriptor, which no crashed process can have left open.
+        crate::debug_log(&format!("tun adapter '{name}' already absent (linux)"));
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = name;
         Err(NetstackError::TunError(

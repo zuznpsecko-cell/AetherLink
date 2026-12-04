@@ -123,19 +123,44 @@ fn rollback_plan_maps_direct_routes_to_removals() {
 }
 
 #[test]
+fn rollback_plan_stops_hotspot_before_everything_else() {
+    // Given: a log whose last change started the WiFi hotspot
+    use aetherlink_netstack::tun::{rollback_plan, AppliedChange, RestoreOp};
+    let log = vec![
+        AppliedChange::Ipv6Block,
+        AppliedChange::TunUp("aether0".to_string()),
+        AppliedChange::DefaultViaTun,
+        AppliedChange::DnsOverride(vec!["1.1.1.1".to_string()]),
+        AppliedChange::HotspotUp,
+    ];
+    // When: planning rollback → Then: the hotspot stops first, while the
+    // TUN its NAT points into still exists.
+    let plan = rollback_plan(&log);
+    assert_eq!(plan[0], RestoreOp::StopHotspot);
+    assert_eq!(plan.len(), log.len());
+}
+
+#[test]
 fn open_needs_privilege_and_says_so() {
-    // Given: unprivileged test process
+    // Given: a test process that may or may not hold CAP_NET_ADMIN
     // When: opening a TUN device
-    let err = aetherlink_netstack::tun::TunInterface::open("aether0").expect_err("must fail here");
-    // Then: graceful privilege error, never a panic or half-created device
-    let msg = err.to_string();
-    assert!(
-        msg.contains("privilege")
-            || msg.contains("admin")
-            || msg.contains("root")
-            || msg.contains("wintun"),
-        "got: {msg}"
-    );
+    // Then: unprivileged → a graceful error naming the missing privilege
+    // (never a panic or a half-created device); privileged → a real device,
+    // which is the contract working — remove it again so the test stays
+    // side-effect-free.
+    match aetherlink_netstack::tun::TunInterface::open("aether0") {
+        Err(err) => {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("privilege")
+                    || msg.contains("admin")
+                    || msg.contains("root")
+                    || msg.contains("wintun"),
+                "got: {msg}"
+            );
+        }
+        Ok(iface) => iface.delete().expect("privileged tun must be removable"),
+    }
 }
 
 #[test]
@@ -276,19 +301,23 @@ fn tun_config_validation_rejects_garbage() {
 #[test]
 fn open_with_valid_config_still_needs_privilege() {
     use aetherlink_netstack::tun::{TunConfig, TunInterface};
-    // Given: valid config, unprivileged process
-    // When: opening → Then: privilege error (ioctls land in platform task).
-    let err = TunInterface::open_with(&TunConfig {
+    // Given: valid config, a process that may or may not hold the privilege
+    // When: opening → Then: unprivileged fails with a privilege message;
+    // privileged opens a real device that the test removes again.
+    match TunInterface::open_with(&TunConfig {
         name: "aether0".to_string(),
         mtu: 1400,
-    })
-    .expect_err("must fail here");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("privilege")
-            || msg.contains("admin")
-            || msg.contains("root")
-            || msg.contains("wintun"),
-        "got: {msg}"
-    );
+    }) {
+        Err(err) => {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("privilege")
+                    || msg.contains("admin")
+                    || msg.contains("root")
+                    || msg.contains("wintun"),
+                "got: {msg}"
+            );
+        }
+        Ok(iface) => iface.delete().expect("privileged tun must be removable"),
+    }
 }

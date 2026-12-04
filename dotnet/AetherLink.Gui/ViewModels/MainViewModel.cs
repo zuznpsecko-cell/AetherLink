@@ -67,6 +67,20 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool RuPreset { get; set; }
 
+    // WiFi hotspot sharing the tunnelled traffic (Linux only at apply time;
+    // the tab hides elsewhere, but the values still round-trip via Save).
+    [ObservableProperty]
+    public partial bool HotspotEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial string HotspotSsid { get; set; } = "AetherLink";
+
+    [ObservableProperty]
+    public partial string HotspotPassword { get; set; } = "";
+
+    /// <summary>Hotspot settings apply on Linux only (nmcli + NAT).</summary>
+    public bool IsLinux => OperatingSystem.IsLinux();
+
     [ObservableProperty]
     public partial string ConfigPath { get; set; } = "";
 
@@ -708,6 +722,9 @@ public partial class MainViewModel : ViewModelBase
             DnsMode = cfg.FullTunnel.DnsMode;
             FullTunnel = cfg.FullTunnel.Enabled;
             RuPreset = cfg.Routing.Presets.Contains("ru");
+            HotspotEnabled = cfg.Hotspot.Enabled;
+            HotspotSsid = cfg.Hotspot.Ssid;
+            HotspotPassword = cfg.Hotspot.Password;
             RaiseBookChanged();
             Rules.Clear();
             foreach (var r in cfg.Routing.Rules)
@@ -736,6 +753,9 @@ public partial class MainViewModel : ViewModelBase
             _config.Client.ActiveEndpoint = SelectedEndpoint?.Name ?? "";
             _config.FullTunnel.Enabled = FullTunnel;
             _config.FullTunnel.DnsMode = DnsMode;
+            _config.Hotspot.Enabled = HotspotEnabled;
+            _config.Hotspot.Ssid = HotspotSsid;
+            _config.Hotspot.Password = HotspotPassword;
             // An empty row is what "Add rule" starts with. Persisting it makes
             // the core reject the whole config ("rule missing name"), so keep
             // it in the editor only until the user fills it in.

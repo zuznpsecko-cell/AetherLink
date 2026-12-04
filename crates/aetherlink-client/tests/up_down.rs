@@ -397,3 +397,62 @@ fn ipv6_recovery_state_survives_restore_failure() {
     assert!(path.exists());
     std::fs::remove_file(path).unwrap();
 }
+
+fn hotspot_config() -> ClientConfig {
+    ClientConfig::parse(&serde_json::json!({
+        "server_addr": "example.com:443",
+        "psk": "test-psk-32-bytes-long-exactly!!",
+        "dns_mode": "tunnel",
+        "hotspot": {"enabled": true, "ssid": "TestAP", "password": "password123"},
+    }))
+    .expect("hotspot config")
+}
+
+#[test]
+fn hotspot_starts_last_and_stops_on_down() {
+    use aetherlink_netstack::tun::AppliedChange;
+    // Given: working platform, hotspot enabled
+    let path = temp_state("hotspot");
+    let _ = std::fs::remove_file(&path);
+    let mut plat = FakePlatform::working(path.clone());
+    // When: up succeeds
+    lifecycle::up(&mut plat, &hotspot_config()).expect("up");
+    // Then: hotspot after DNS, journaled as the last change.
+    let log = plat.call_log();
+    let dns = log.iter().position(|c| c.starts_with("apply:force_dns")).expect("dns logged");
+    let hs = log.iter().position(|c| c == "apply:hotspot_up").expect("hotspot logged");
+    assert!(dns < hs, "hotspot must start after DNS");
+    let state = aetherlink_netstack::tun::UpState::load(&path).expect("state file");
+    assert_eq!(state.applied.last(), Some(&AppliedChange::HotspotUp));
+    // When: down → Then: hotspot stops before the restore, state consumed.
+    lifecycle::down(&mut plat).expect("down");
+    let log = plat.call_log();
+    let hs_down = log.iter().position(|c| c == "apply:hotspot_down").expect("hotspot down");
+    let restore = log.iter().position(|c| c == "restore").expect("restore");
+    assert!(hs_down < restore, "hotspot must stop before restore");
+    assert!(!path.exists(), "state consumed by down");
+}
+
+#[test]
+fn failing_at_hotspot_rolls_back_routes_and_dns() {
+    // Given: platform failing exactly at the hotspot step
+    let path = temp_state("hotspot-fail");
+    let _ = std::fs::remove_file(&path);
+    let mut plat = FakePlatform::failing_at(Step::Hotspot, path.clone());
+    // When: bringing up → Then: Err, tables back to pre-up, no state file.
+    assert!(lifecycle::up(&mut plat, &hotspot_config()).is_err());
+    assert_eq!(
+        plat.routes().get("default").map(String::as_str),
+        Some("192.168.1.1")
+    );
+    assert_eq!(plat.dns(), &vec!["192.168.1.1".to_string()]);
+    assert!(!plat.tun_exists());
+    assert!(!path.exists(), "rollback must consume the state file");
+    // The hotspot never went up, so down records no hotspot stop.
+    lifecycle::down(&mut plat).expect("down");
+    assert!(
+        !plat.call_log().iter().any(|c| c == "apply:hotspot_down"),
+        "nothing to stop: {:?}",
+        plat.call_log()
+    );
+}

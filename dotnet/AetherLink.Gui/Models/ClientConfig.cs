@@ -128,6 +128,25 @@ public sealed class RoutingSection
     public List<string> Presets { get; set; } = new();
 }
 
+/// <summary>
+/// WiFi hotspot sharing the tunnelled traffic (Linux only at apply time;
+/// the section round-trips on every OS so one config works everywhere).
+/// </summary>
+public sealed class HotspotSection
+{
+    [YamlMember(Alias = "enabled")]
+    public bool Enabled { get; set; } = false;
+
+    [YamlMember(Alias = "ssid")]
+    public string Ssid { get; set; } = "AetherLink";
+
+    [YamlMember(Alias = "password")]
+    public string Password { get; set; } = "";
+
+    [YamlMember(Alias = "iface")]
+    public string Iface { get; set; } = "";
+}
+
 public sealed class GuiClientConfig
 {
     [YamlMember(Alias = "client")]
@@ -138,4 +157,7 @@ public sealed class GuiClientConfig
 
     [YamlMember(Alias = "routing")]
     public RoutingSection Routing { get; set; } = new();
+
+    [YamlMember(Alias = "hotspot")]
+    public HotspotSection Hotspot { get; set; } = new();
 }

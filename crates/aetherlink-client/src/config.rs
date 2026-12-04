@@ -47,6 +47,37 @@ pub struct ClientConfig {
     /// saves the create step in a long-lived host; the adapter is removed on
     /// uninstall via `remove-adapter`.
     pub reuse_adapter: bool,
+    /// WiFi hotspot sharing the tunnelled traffic (Linux only at apply
+    /// time; parsing is platform-neutral so one config works everywhere).
+    pub hotspot: HotspotConfig,
+}
+
+/// WiFi hotspot: share tunnelled traffic over a local access point.
+///
+/// Applied by `RealPlatform::hotspot_up` on Linux (NetworkManager + NAT
+/// into the TUN); other platforms reject `enabled` at bring-up. Validated
+/// here so a bad SSID/password fails at config load, not mid-connect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotspotConfig {
+    /// Start the hotspot together with the tunnel.
+    pub enabled: bool,
+    /// AP name (1..=32 bytes while enabled).
+    pub ssid: String,
+    /// WPA2-PSK passphrase (8..=63 characters while enabled).
+    pub password: String,
+    /// WiFi interface name; empty = first NetworkManager WiFi device.
+    pub iface: String,
+}
+
+impl Default for HotspotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ssid: "AetherLink".to_string(),
+            password: String::new(),
+            iface: String::new(),
+        }
+    }
 }
 
 fn required_str(doc: &serde_json::Value, field: &str) -> Result<String> {
@@ -89,7 +120,7 @@ impl ClientConfig {
         // layout). Without this, root sections are silently dropped.
         let mut doc = inner.clone();
         if let Some(map) = doc.as_object_mut() {
-            for key in ["full_tunnel", "routing"] {
+            for key in ["full_tunnel", "routing", "hotspot"] {
                 if !map.contains_key(key) {
                     if let Some(section) = root.get(key) {
                         map.insert(key.to_string(), section.clone());
@@ -170,6 +201,7 @@ impl ClientConfig {
         }
         let ru_preset = parse_presets(routing)?;
         let android = parse_android(doc.get("android"), rules.include_private_lan_direct)?;
+        let hotspot = parse_hotspot(doc.get("hotspot"))?;
         Ok(ClientConfig {
             server_addr,
             outer_sni,
@@ -187,9 +219,66 @@ impl ClientConfig {
             rules,
             ru_preset,
             reuse_adapter: get_bool(full, "reuse_adapter", false),
+            hotspot,
         })
     }
 } // impl ClientConfig
+
+/// `hotspot` section: optional, defaults off, validated only when enabled
+/// (an unused SSID/password must not block an unrelated config edit).
+fn parse_hotspot(section: Option<&serde_json::Value>) -> Result<HotspotConfig> {
+    let Some(section) = section else {
+        return Ok(HotspotConfig::default());
+    };
+    if section.get("enabled").is_some_and(|v| !v.is_boolean()) {
+        let msg = "hotspot.enabled must be a boolean".to_string();
+        return Err(ClientError::ConfigError(msg));
+    }
+    let enabled = section
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let ssid = section
+        .get("ssid")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("AetherLink")
+        .to_string();
+    let password = section
+        .get("password")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let iface = section
+        .get("iface")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !iface.is_empty() && iface.len() > 15 {
+        let len = iface.len();
+        let msg = format!("hotspot.iface must be at most 15 bytes, got {len}");
+        return Err(ClientError::ConfigError(msg));
+    }
+    if enabled {
+        if ssid.is_empty() || ssid.len() > 32 {
+            let len = ssid.len();
+            let msg = format!("hotspot.ssid must be 1..=32 bytes when enabled, got {len}");
+            return Err(ClientError::ConfigError(msg));
+        }
+        if !(8..=63).contains(&password.len()) {
+            let len = password.len();
+            let msg = format!(
+                "hotspot.password must be 8..=63 characters when enabled, got {len}"
+            );
+            return Err(ClientError::ConfigError(msg));
+        }
+    }
+    Ok(HotspotConfig {
+        enabled,
+        ssid,
+        password,
+        iface,
+    })
+}
 
 /// `routing.presets`: built-in bypass sets, validated by name.
 fn parse_presets(routing: Option<&serde_json::Value>) -> Result<bool> {

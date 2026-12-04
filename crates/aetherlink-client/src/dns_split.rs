@@ -250,7 +250,8 @@ pub trait HostRouteSink: Send + Sync {
     fn add_direct(&self, ip: Ipv4Addr) -> Result<()>;
 }
 
-/// Production sink: `route add` plus the crash-recovery journal.
+/// Production sink: host `route add`/`ip route add` plus the
+/// crash-recovery journal (the platform picks the command per OS).
 #[derive(Debug, Clone)]
 pub struct WindowsRouteSink {
     gateway: Ipv4Addr,
@@ -270,17 +271,7 @@ impl WindowsRouteSink {
 
 impl HostRouteSink for WindowsRouteSink {
     fn add_direct(&self, ip: Ipv4Addr) -> Result<()> {
-        #[cfg(windows)]
-        {
-            crate::platform::add_runtime_direct(ip, self.gateway, &self.state_path)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = ip;
-            Err(crate::ClientError::PlatformError(
-                "desktop direct split routes are Windows-only".to_string(),
-            ))
-        }
+        crate::platform::add_runtime_direct(ip, self.gateway, &self.state_path)
     }
 }
 
