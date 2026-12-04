@@ -38,7 +38,6 @@ zeroize = { version = "1.7", features = ["derive"] }
 # TLS
 rustls = { version = "0.23", features = ["std", "tls12"] }
 rustls-pemfile = "1.0"
-webpki = { version = "0.22" }
 
 # Network
 smoltcp = { version = "0.10", features = ["std", "socket-tcp", "socket-udp", "socket-icmp", "proto-ipv4", "proto-ipv6"] }
