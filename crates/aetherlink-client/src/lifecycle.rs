@@ -224,7 +224,7 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             .map_err(|e| ClientError::PlatformError(format!("state directory: {e}")))?;
     }
     aetherlink_netstack::debug_log("up: snapshot ok");
-    // Applied-change log, persisted after every mutation so a crash mid-up
+    // Applied-change log, persisted around mutations so a crash mid-up
     // still leaves a replayable state file (DNS target = up-time iface,
     // ifIndex = up-time adapter for egress-bound deletes).
     let mut applied: Vec<AppliedChange> = Vec::new();
@@ -336,24 +336,26 @@ pub fn up(platform: &mut dyn Platform, config: &ClientConfig) -> Result<()> {
             }
         }
     }
-    // 7. Default into the tunnel.
-    if let Err(e) = platform.default_via_tun() {
-        failed(platform, &applied);
-        return Err(e);
-    }
+    // 7. Journal before switching either half of the split default. Linux
+    // applies two /1 routes: the second command can fail after the first worked.
     applied.push(AppliedChange::DefaultViaTun);
     if let Err(e) = persist(&applied, tun_ifindex) {
         failed(platform, &applied);
         return Err(e);
     }
-    aetherlink_netstack::debug_log("up: default-via-tun ok");
-    // 8. DNS into the tunnel.
-    if let Err(e) = platform.force_dns(VIRTUAL_DNS_IP) {
+    if let Err(e) = platform.default_via_tun() {
         failed(platform, &applied);
         return Err(e);
     }
+    aetherlink_netstack::debug_log("up: default-via-tun ok");
+    // 8. resolvectl and resolv.conf replacement are multi-step too. Recovery
+    // must know the original DNS even if force_dns returns an error midway.
     applied.push(AppliedChange::DnsOverride(snap.dns_servers.clone()));
     if let Err(e) = persist(&applied, tun_ifindex) {
+        failed(platform, &applied);
+        return Err(e);
+    }
+    if let Err(e) = platform.force_dns(VIRTUAL_DNS_IP) {
         failed(platform, &applied);
         return Err(e);
     }

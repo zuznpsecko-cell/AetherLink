@@ -2,6 +2,20 @@
 
 _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`; поверх `main` = `c477cc8`)._
 
+## Linux client hardening — 2026-12-04 (working branch)
+
+- CLI/GUI build-only runs without root; explicit self-contained .NET 10 publish,
+  locked Cargo build, `--no-build`, custom target/output dirs and config preservation.
+- Journal split-default and DNS **before** multi-command apply; Linux route cleanup
+  verifies the raw kernel route query instead of a snapshot that hides `aether0`.
+- CLI registers stop handlers before `up`, exits nonzero on a dead pump, and can
+  `cleanup` without YAML. systemd stop budget is 60 s for startup + rollback.
+- Local checks passed: launcher regression suite, existing server-config installer
+  tests, shell/Python syntax, C ABI test-shim compilation, `git diff --check`.
+- Added Rust partial-failure tests and published-host POSIX tests to Linux CI.
+  **Not run locally:** Rust/.NET build and suites (SDKs absent), live TUN/VPS/AP.
+  Earlier claims about green `main` below do not certify these new changes.
+
 ## Сейчас
 
 - **Гейты зелёные на `main`.** Каждый PR блокирующе проходит `cargo fmt --all --check`,

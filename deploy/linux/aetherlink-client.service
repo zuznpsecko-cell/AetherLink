@@ -9,12 +9,13 @@ User=root
 WorkingDirectory=/opt/aetherlink/client
 StateDirectory=aetherlink
 Environment=LD_LIBRARY_PATH=/opt/aetherlink/client
-ExecStartPre=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml cleanup
+ExecStartPre=/opt/aetherlink/client/AetherLink.Client cleanup
 ExecStart=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml up
-ExecStopPost=/opt/aetherlink/client/AetherLink.Client /etc/aetherlink/client.yaml cleanup
+ExecStopPost=/opt/aetherlink/client/AetherLink.Client cleanup
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=15
+# A stop during startup must allow TCP connect + TLS/AUTH deadlines and rollback.
+TimeoutStopSec=60
 
 [Install]
 WantedBy=multi-user.target

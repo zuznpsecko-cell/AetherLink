@@ -10,6 +10,7 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using AetherLink.Interop;
 
 internal static partial class Native
@@ -123,9 +124,13 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "cleanup")
+        // Recovery must not depend on a config file surviving a crash/update.
+        if ((args.Length == 1 && args[0] == "cleanup")
+            || (args.Length == 2 && args[1] == "cleanup"))
         {
-            return Native.aether_client_force_cleanup() == 0 ? 0 : 1;
+            var rc = Native.aether_client_force_cleanup();
+            if (rc != 0) Console.Error.WriteLine($"cleanup failed: {Native.LastError()}");
+            return rc == 0 ? 0 : 1;
         }
 
         if (args.Length < 2)
@@ -139,10 +144,9 @@ internal static class Program
             case "up":
                 using (var client = new AetherClient(configJson))
                 {
-                    client.Up();
-                    Console.WriteLine("Tunnel up. Press Ctrl+C to bring it down (DNS/routes restored).");
                     using var done = new ManualResetEventSlim(false);
-                    Console.CancelKeyPress += (_, e) => { e.Cancel = true; done.Set(); };
+                    ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; done.Set(); };
+                    Console.CancelKeyPress += onCancel;
                     var posixSignals = new List<IDisposable>();
                     if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
                     {
@@ -164,10 +168,24 @@ internal static class Program
                     AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
                     try
                     {
-                        done.Wait();
+                        // Register signals BEFORE Up: systemd may stop the service
+                        // during the handshake, after routes/DNS have changed.
+                        client.Up();
+                        Console.WriteLine("Tunnel up. Press Ctrl+C to bring it down (DNS/routes restored).");
+                        while (!done.Wait(TimeSpan.FromSeconds(1)))
+                        {
+                            using var status = JsonDocument.Parse(client.Status());
+                            if (status.RootElement.TryGetProperty("pump_alive", out var alive)
+                                && alive.ValueKind == JsonValueKind.False)
+                            {
+                                Console.Error.WriteLine("Tunnel pump stopped; restoring network (service may restart).");
+                                return 1;
+                            }
+                        }
                     }
                     finally
                     {
+                        Console.CancelKeyPress -= onCancel;
                         foreach (var reg in posixSignals)
                         {
                             reg.Dispose();
@@ -179,9 +197,6 @@ internal static class Program
                 }
 
                 return 0;
-            case "cleanup":
-                // Idempotent: restores routes+DNS from the persistent snapshot, even after a crash.
-                return Native.aether_client_force_cleanup() == 0 ? 0 : 1;
             case "down":
                 // Graceful teardown without Ctrl+C wrestling: replays the
                 // state-file log through a fresh client, then reports.
