@@ -66,6 +66,9 @@ jobs:
           fi
           exit "$status"
 
+      - name: Linux launcher regression tests (unprivileged)
+        run: bash scripts/tests/linux-launchers.sh
+
       - name: Server config installer regression tests
         run: bash deploy/linux/tests/install-server-config.sh
 
@@ -78,8 +81,11 @@ jobs:
           cargo build --locked --release -p aetherlink-ffi
           dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release
           dotnet publish dotnet/AetherLink.Server/AetherLink.Server.csproj -c Release -r linux-x64
-          dotnet publish dotnet/AetherLink.Client/AetherLink.Client.csproj -c Release -r linux-x64
-          dotnet publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -c Release -r linux-x64
+          ./scripts/run_client_ubuntu.sh --build-only
+          ./scripts/run_gui_ubuntu.sh --build-only
+
+      - name: Linux client host signals and recovery (test FFI, no root)
+        run: python3 scripts/tests/linux-client-host.py dist/ubuntu-client
 
   windows-client-and-gui:
     runs-on: windows-latest

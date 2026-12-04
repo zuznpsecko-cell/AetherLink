@@ -1198,3 +1198,20 @@ Review follow-ups, each small, each a real gap:
 - `crates/aetherlink-client/tests/{linux_net.rs,up_down.rs}`: Linux `ip route`, `resolv.conf`, `resolvectl`, `iptables`/`ip6tables` builders, and `share_lan` lifecycle + rollback.
 - `crates/aetherlink-server/tests/e2e_tunnel.rs`: `virtual_dns_over_tcp_rewrites_to_upstream`.
 - `dotnet/AetherLink.Gui.Tests/HotspotTests.cs`: Hotspot validation, status JSON parsing, `share_lan` + `hotspot` YAML round-trip, ViewModel Hotspot start/stop/shutdown, and Linux desktop autostart entry.
+
+
+### Linux launch/recovery follow-up — 2026-12-04
+
+- Build the native library and thin hosts as the login user; elevate only the
+  executable. GUI publish explicitly uses `--self-contained true` (a RID alone
+  does not opt into self-contained on modern .NET). Build-only must not create
+  `/var/lib/aetherlink` or contact sudo; lifecycle creates its state directory.
+- CLI launcher uses `exec`, not a shell EXIT cleanup racing a live child. POSIX
+  handlers are installed before bring-up, and a stopped pump makes the host exit
+  nonzero after teardown so systemd can restart it. Cleanup is config-independent.
+- Write recovery intent for split-default and DNS before their multi-command
+  operations. A second `ip`/`resolvectl` failure must not lose the first change.
+  Route-deletion verification must not use the snapshot parser that omits TUN rows.
+- Regression boundaries: mock-tool launcher tests locally; Rust journal tests and
+  published .NET host with test-only C ABI/POSIX-signal tests in CI. No live Linux
+  connectivity or leak-free claim is established by those unprivileged tests.

@@ -7,7 +7,7 @@ VPN with userspace netstack. Single Rust core + thin FFI hosts (.NET/Android).
 | Component | Windows | Linux | Android |
 |-----------|---------|-------|---------|
 | Server (`AetherLink.Server`) | ✅ runs | ✅ runs (systemd, `docs/DEPLOY_UBUNTU.md`) | — |
-| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | ✅ runs (`/dev/net/tun`, CLI + Avalonia GUI + Wi-Fi Hotspot AP mode, `docs/LINUX_CLIENT.md`) | — |
+| Desktop client (CLI + GUI) | ✅ runs (Wintun, live-tested against a VPS) | 🔄 implemented (`/dev/net/tun`, CLI + GUI + AP); live Linux check pending (`docs/LINUX_CLIENT.md`) | — |
 | Android client | — | — | 🔄 core + Kotlin host wired end to end, CI-built APK; not yet run on a device |
 
 ## Run (server + client)
@@ -16,7 +16,7 @@ Windows (client elevated): `.\scripts\run_server_windows.ps1`, `.\scripts\run_cl
 
 Ubuntu / Debian:
 - Server: `./scripts/run_server_ubuntu.sh`
-- Client (CLI): `sudo ./scripts/run_client_ubuntu.sh`
+- Client (CLI): `./scripts/run_client_ubuntu.sh configs/client.local.yaml` (build as user, elevate at launch)
 - Client (Avalonia GUI): `./scripts/run_gui_ubuntu.sh`
 - Linux Wi-Fi Access Point (thin-client router mode): `./scripts/hotspot_linux.sh` or the **Hotspot** tab in `AetherLink.Gui` (see `docs/LINUX_CLIENT.md`)
 
@@ -133,8 +133,8 @@ Hosts (.NET, Kotlin) talk to `aetherlink_core` through a C ABI
 
 ## Known limitations
 
-- **Desktop client is Windows-only.** The Linux TUN backend is not
-  implemented (`TunInterface::open` returns an error off Windows).
+- **Linux desktop:** TUN backend, CLI/GUI launchers and systemd support are implemented;
+  a live Linux TUN/VPS check is still required (see `docs/LINUX_CLIENT.md`).
 - **TLS fingerprint is rustls defaults.** Phase T (golden TLS profile,
   fallback-shape tests, DEC-012) is not done. ALPN: the client offers
   `h2,http/1.1`, the server only `http/1.1` (DEC-007 amendment).

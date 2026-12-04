@@ -44,7 +44,7 @@ Check "ubu-server runs server yaml" (Has-Text $ubuServer "server\.example\.yaml|
 Check "ubu-client builds ffi cdylib" (Has-Text $ubuClient "cargo build.*aetherlink-ffi")
 Check "ubu-client publishes host" (Has-Text $ubuClient "dotnet publish.*AetherLink\.Client")
 Check "ubu-client ups with sudo" (Has-Text $ubuClient "sudo")
-Check "ubu-client traps teardown" (Has-Text $ubuClient "trap")
+Check "ubu-client forwards signals to host" (Has-Text $ubuClient 'exec.*AetherLink\.Client')
 Check "ubu-client restores on exit" (Has-Text $ubuClient "(cleanup|down)")
 
 Check "ubu-server resolves TLS_CERT/TLS_KEY" (Has-Text $ubuServer "TLS_CERT.*TLS_KEY|TLS_KEY.*TLS_CERT")

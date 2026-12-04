@@ -607,9 +607,19 @@ mod linux_real {
             Err(err) => {
                 // After a process crash (`SIGKILL`), the kernel destroys `aether0`
                 // and flushes its routes automatically; confirm the route is gone.
-                let table = linux::capture_routes()?;
-                let norm = linux::normalize_cidr(cidr);
-                if table.routes.iter().any(|r| r.dest == norm) {
+                // capture_routes deliberately hides aether0 routes. Using it
+                // here would report success even if a live /1 failed to delete.
+                let remaining = linux::run_checked(
+                    "ip",
+                    &[
+                        "-4".into(),
+                        "route".into(),
+                        "show".into(),
+                        "exact".into(),
+                        linux::normalize_cidr(cidr),
+                    ],
+                )?;
+                if !remaining.trim().is_empty() {
                     Err(err)
                 } else {
                     Ok(())
