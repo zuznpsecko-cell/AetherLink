@@ -95,10 +95,12 @@ jobs:
           fi
           exit "$status"
 
-      - name: Build release FFI library & Linux .NET server host
+      - name: Build release FFI library & Linux .NET hosts
         run: |
           cargo build --locked --release -p aetherlink-ffi
           dotnet publish dotnet/AetherLink.Server/AetherLink.Server.csproj -c Release -r linux-x64
+          # The GUI multi-targets; Linux runs the plain net10.0 TFM.
+          dotnet publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -f net10.0 -c Release -r linux-x64
 
   windows-client-and-gui:
     runs-on: windows-latest
@@ -171,11 +173,12 @@ jobs:
         run: cargo build --locked --release -p aetherlink-ffi
 
       - name: .NET GUI unit tests
-        run: dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -c Release
+        run: dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj -f net10.0-windows -c Release
 
       - name: Publish Windows Avalonia GUI & CLI client hosts
         run: |
-          dotnet publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -c Release -r win-x64
+          # The GUI multi-targets; Windows runs the windows TFM.
+          dotnet publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -f net10.0-windows -c Release -r win-x64
           dotnet publish dotnet/AetherLink.Client/AetherLink.Client.csproj -c Release -r win-x64
 
   android:

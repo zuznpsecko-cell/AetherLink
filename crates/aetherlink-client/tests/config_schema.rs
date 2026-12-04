@@ -114,3 +114,61 @@ fn short_psk_is_rejected_in_bytes() {
     parse(&"ж".repeat(min / 2)).expect("16 bytes of Cyrillic");
     assert!(parse(&"ж".repeat(min / 2 - 1)).is_err());
 }
+
+/// `hotspot` section: off by default, validated only while enabled, and
+/// inherited from the root like `full_tunnel`/`routing` in nested files.
+#[test]
+fn hotspot_section_parses_and_validates() {
+    use aetherlink_client::config::ClientConfig;
+    let base = serde_json::json!({
+        "server_addr": "example.com:443",
+        "psk": "test-psk-32-bytes-long-exactly!!",
+    });
+    let parse = |hotspot: serde_json::Value| {
+        let mut doc = base.clone();
+        doc["hotspot"] = hotspot;
+        ClientConfig::parse(&doc)
+    };
+    // Absent section: default off, no password required.
+    let cfg = ClientConfig::parse(&base).expect("no hotspot section");
+    assert!(!cfg.hotspot.enabled);
+    assert_eq!(cfg.hotspot.ssid, "AetherLink");
+    assert_eq!(cfg.hotspot.password, "");
+    assert_eq!(cfg.hotspot.iface, "");
+
+    // Enabled with a valid PSK parses.
+    let cfg = parse(serde_json::json!({
+        "enabled": true, "ssid": "Cafe", "password": "coffee123"
+    }))
+    .expect("valid hotspot");
+    assert!(cfg.hotspot.enabled);
+    assert_eq!(cfg.hotspot.ssid, "Cafe");
+    assert_eq!(cfg.hotspot.password, "coffee123");
+
+    // Disabled ignores a missing password.
+    parse(serde_json::json!({"enabled": false, "ssid": "x"})).expect("disabled");
+
+    // Enabled requires an 8..=63 character password.
+    let err = parse(serde_json::json!({"enabled": true, "ssid": "Cafe", "password": "short"}))
+        .expect_err("short password");
+    assert!(err.to_string().contains("hotspot.password"), "{err}");
+
+    // SSID bounds apply only while enabled.
+    let err = parse(serde_json::json!({"enabled": true, "ssid": "", "password": "coffee123"}))
+        .expect_err("empty ssid");
+    assert!(err.to_string().contains("hotspot.ssid"), "{err}");
+    parse(serde_json::json!({"enabled": false, "ssid": ""})).expect("empty ssid while off");
+
+    // `enabled` must be a boolean, not a string.
+    let err = parse(serde_json::json!({"enabled": "yes"})).expect_err("string flag");
+    assert!(err.to_string().contains("hotspot.enabled"), "{err}");
+
+    // Nested files inherit the root section (same as full_tunnel/routing).
+    let doc = serde_json::json!({
+        "client": {"server_addr": "example.com:443", "psk": "test-psk-32-bytes-long-exactly!!"},
+        "hotspot": {"enabled": true, "ssid": "Root", "password": "rootpass1"}
+    });
+    let cfg = ClientConfig::parse(&doc).expect("root hotspot");
+    assert!(cfg.hotspot.enabled);
+    assert_eq!(cfg.hotspot.ssid, "Root");
+}

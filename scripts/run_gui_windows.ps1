@@ -33,7 +33,8 @@ Write-Output "==> Building Rust core (aetherlink-ffi cdylib, release)..."
 Invoke-Native "cargo" "build --release -p aetherlink-ffi" "cargo build"
 
 Write-Output "==> Publishing Avalonia GUI host (win-x64, self-contained)..."
-Invoke-Native "dotnet" "publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -c Release -r win-x64 -o $OutDir" "dotnet publish"
+# The GUI multi-targets net10.0 + net10.0-windows; Windows runs the windows TFM.
+Invoke-Native "dotnet" "publish dotnet/AetherLink.Gui/AetherLink.Gui.csproj -f net10.0-windows -c Release -r win-x64 -o $OutDir" "dotnet publish"
 
 Write-Output "==> Staging core DLL + wintun..."
 Copy-Item -Force target/release/aetherlink_ffi.dll "$OutDir/aetherlink_core.dll"

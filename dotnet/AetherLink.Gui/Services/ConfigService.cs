@@ -176,6 +176,18 @@ internal static class ConfigService
             }
         }
 
+        if (root.TryGetValue("hotspot", out var h))
+        {
+            var m = AsMap(h);
+            if (m.TryGetValue("enabled", out var v) && bool.TryParse(Str(v), out var hen))
+            {
+                cfg.Hotspot.Enabled = hen;
+            }
+            if (m.TryGetValue("ssid", out v)) cfg.Hotspot.Ssid = Str(v);
+            if (m.TryGetValue("password", out v)) cfg.Hotspot.Password = Str(v);
+            if (m.TryGetValue("iface", out v)) cfg.Hotspot.Iface = Str(v);
+        }
+
         return cfg;
     }
 
@@ -236,6 +248,13 @@ internal static class ConfigService
                 ["default_action"] = cfg.Routing.DefaultAction,
                 ["presets"] = cfg.Routing.Presets,
                 ["rules"] = rules,
+            },
+            ["hotspot"] = new Dictionary<string, object>
+            {
+                ["enabled"] = cfg.Hotspot.Enabled,
+                ["ssid"] = cfg.Hotspot.Ssid,
+                ["password"] = cfg.Hotspot.Password,
+                ["iface"] = cfg.Hotspot.Iface,
             },
         };
         var ser = new SerializerBuilder()

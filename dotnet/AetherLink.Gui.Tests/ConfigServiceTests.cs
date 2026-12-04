@@ -255,4 +255,30 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Equal("", reloaded.Client.ServerAddr);
         Assert.Equal("", reloaded.Client.ActiveEndpoint);
     }
+
+    [Fact]
+    public void Save_KeepsHotspotSection()
+    {
+        var cfg = new GuiClientConfig();
+        cfg.Client.Endpoints = new List<EndpointProfile>
+        {
+            Endpoint("home", "home.example.com:443", psk: "psk-home-0123456789"),
+        };
+        cfg.Client.ActiveEndpoint = "home";
+        cfg.Hotspot.Enabled = true;
+        cfg.Hotspot.Ssid = "Cafe";
+        cfg.Hotspot.Password = "coffee123";
+        cfg.Hotspot.Iface = "wlp2s0";
+        var path = Path.Combine(_dir, "hotspot.yaml");
+
+        ConfigService.Save(path, cfg);
+        var raw = File.ReadAllText(path);
+        var reloaded = ConfigService.Load(path);
+
+        Assert.Contains("hotspot:", raw);
+        Assert.True(reloaded.Hotspot.Enabled);
+        Assert.Equal("Cafe", reloaded.Hotspot.Ssid);
+        Assert.Equal("coffee123", reloaded.Hotspot.Password);
+        Assert.Equal("wlp2s0", reloaded.Hotspot.Iface);
+    }
 }

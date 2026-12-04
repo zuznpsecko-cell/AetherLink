@@ -1,6 +1,6 @@
 # AetherLink v1.5 — Implementation Status
 
-_Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`; поверх `main` = `c477cc8`)._
+_Last Updated: 2026-12-04 (Linux desktop client: TUN full tunnel + rollback, WiFi hotspot sharing, GUI port; поверх `main` = `53f3f97`)._
 
 ## Сейчас
 
@@ -14,8 +14,9 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
   живой замер после него не делался.
 - **Протокол v2** (DEC-014, DEC-016): ломающее изменение, клиент и сервер обновляются
   вместе; v1-пир получает отказ на байте preface.
-- **Платформы:** сервер — Linux/Windows; десктоп-клиент — **только Windows** (Linux TUN
-  не реализован); Android — Rust-часть и Kotlin-хост готовы, профили подключений
+- **Платформы:** сервер — Linux/Windows; десктоп-клиент — Windows и Linux (Linux:
+  TUN full tunnel + rollback + WiFi-hotspot share, GUI через `run_gui_ubuntu.sh`);
+  Android — Rust-часть и Kotlin-хост готовы, профили подключений
   добавлены (DEC-013), на устройстве не проверено (`docs/ANDROID.md`).
 - Решения: DEC-001…DEC-025 в `docs/DECISIONS.md`.
 
@@ -31,7 +32,7 @@ _Last Updated: 2026-11-26 (DEC-025: dead-peer, PSK floor, NonceCache, `--locked`
 | **Phase 5: TLS Transport** | ✅ Done | rustls TLS1.3-only, sync I/O; ALPN: client `h2,http/1.1`, server `http/1.1` only (DEC-007 amendment); server keys PKCS#8/PKCS#1/SEC1 (DEC-024) |
 | **Phase A: Session handshake** | ✅ Done | PREFACE+AUTH → keys → mux DATA both ways (4) |
 | **Phase 6: Server Core** | ✅ Done | Fallback/AUTH/relay/dial/resolve + accept-loop + bind/serve; resilience (DEC-015), egress policy (DEC-021), accept loop survives `accept()` errors (DEC-024) |
-| **Phase 7: Netstack** | 🔄 Partial | Snapshot/rollback + IP pump + socket pump + wintun + TunPackets/DataPump + pump threads; Windows: transport attached, live traffic through the tunnel proven. **Linux TUN (`/dev/net/tun`) not implemented** — `TunInterface::open` returns an error off Windows |
+| **Phase 7: Netstack** | ✅ Done | Snapshot/rollback + IP pump + socket pump + wintun + TunPackets/DataPump + pump threads; Windows: transport attached, live traffic through the tunnel proven. **Linux TUN via `AndroidTun` reuse** (`/dev/net/tun`, `aether0`), rollback incl. resolv sidecar; Linux client also shares the tunnel over a WiFi hotspot (nmcli + NAT) |
 | **Phase T: TLS fidelity** | ⏳ Next | DEC-012 accepted; golden profile + fallback-shape tests pending (see PLAN_FINAL_TDD.md) |
 | **Phase 8: Full Tunnel + Routing** | ✅ Done | Ruleset/DNS-policy/cleanup + full `up` over fake platform (8+11) |
 | **Phase 9: FFI API** | ✅ Done | C ABI + JNI (13 functions); panic-safe exports, `Busy` slots + deferred `free`, `aether_server_is_running` (DEC-019, DEC-024) |
@@ -204,7 +205,7 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 | 4 | DNS when up only through tunnel (no leak test) | 🔄 (policy green; live capture pending privs) |
 | 5 | Domain direct: resolve via tunnel, connect direct | 🔄 (engine green; live pending privs) |
 | 6 | Wintun path Windows (like v2rayN) | ✅ (wintun 0.5.1; live session and traffic vs VPS proven) |
-| 7 | Linux TUN full tunnel + rollback | ❌ (route/DNS planner exists; `/dev/net/tun` open not implemented) |
+| 7 | Linux TUN full tunnel + rollback | ✅ (`TunInterface::open` Linux + restore/rollback in CI; live run pending user verification) |
 | 8 | .NET hosts self-contained win/linux | ✅ (both build 0/0) |
 | 9 | Android+TV split default bypass (only checked apps tunnel) | 🔄 (core + host: empty allow list; device check pending) |
 | 10 | G2 static fallback | ✅ (decision + accept-loop tested) |
@@ -220,7 +221,8 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 2. **Android not proven on a device** — host is wired end to end and CI-built,
    but the live tunnel (L2) needs a phone/emulator and a server
    (`docs/ANDROID.md` «Проверка на устройстве»)
-3. **Linux desktop client** — TUN open not implemented; the client runs on Windows only
+3. **Linux desktop client** — implemented (core + GUI + hotspot; `scripts/run_gui_ubuntu.sh`),
+   live verification on a real machine pending
 4. **Gradle JVM** — must run under Java 21 (Rider JBR); Gradle 8.10 refuses
    Java 25 from the new Studio bundle
 5. **Windows GUI endpoint acceptance** — 49/49 unit tests and gates green, but
@@ -236,5 +238,6 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 3. Phase I6: полный live E2E чек-лист (kill -9, DNS no-leak захватом, domain-direct;
    `docs/LIVE_W4.md`).
 4. ~~Dead-peer детекция~~ — сделано (DEC-025); остаётся живая проверка обрыва на VPS.
-5. Linux TUN для десктоп-клиента.
+5. ~~Linux TUN для десктоп-клиента~~ — сделано (TUN + rollback + WiFi-hotspot + GUI);
+   остаётся живая проверка на машине пользователя.
 6. Phase T: TLS-fidelity hardening (DEC-012).

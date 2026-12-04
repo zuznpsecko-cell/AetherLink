@@ -113,6 +113,9 @@ pub fn force_cleanup_for_with(
 }
 
 fn force_cleanup_with(platform: &mut dyn Platform, path: &Path) -> Result<()> {
+    // Hotspot first: its NAT points into the TUN (no-op without a sidecar).
+    // The Android branch above already returned, so only desktop runs it.
+    let _ = platform.hotspot_down();
     if !path.exists() {
         // Nothing to replay, but the adapter may still point at us: repair it
         // instead of leaving the next `up` permanently refused.
