@@ -70,7 +70,30 @@ jobs:
         run: bash deploy/linux/tests/install-server-config.sh
 
       - name: Full Rust workspace tests
-        run: cargo test --locked --workspace
+        # Same rationale as the Windows step: a bare exit 101 says nothing
+        # about *which* test failed, and the logs are not always retrievable.
+        # Annotate the failing test names (and their panic lines).
+        run: |
+          set +e
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee /tmp/test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            fails=$(grep -E '^---- \S+ stdout ----' /tmp/test.log | head -15 | awk '{print $2}')
+            if [ -z "$fails" ]; then
+              echo "::error::cargo test failed (exit $status); no per-test failure lines found"
+              grep -nE "^error(\[|:)|^\s+--> " /tmp/test.log | head -10 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+            fi
+            for f in $fails; do
+              echo "::error::failing test: $f"
+            done
+            # Modern panics put the message on the line after "panicked at".
+            grep -A1 -E "panicked at" /tmp/test.log | grep -v '^--$' | head -12 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$status"
 
       - name: Build release FFI library & Linux .NET server host
         run: |
