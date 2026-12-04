@@ -276,7 +276,9 @@ impl HostRouteSink for WindowsRouteSink {
         }
         #[cfg(not(windows))]
         {
-            let _ = ip;
+            // The fields are only consumed by the Windows route call; touch
+            // them here so Linux/Android builds do not trip `dead_code`.
+            let _ = (ip, self.gateway, &self.state_path);
             Err(crate::ClientError::PlatformError(
                 "desktop direct split routes are Windows-only".to_string(),
             ))
