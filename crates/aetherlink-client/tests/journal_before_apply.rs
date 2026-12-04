@@ -36,6 +36,12 @@ impl Platform for PartialFailure {
         self.inner.pin_route(dest, via)
     }
 
+    fn add_route(&mut self, dest: &str, via: Ipv4Addr) -> Result<()> {
+        // The default config installs RFC1918 direct routes before the
+        // split-default/DNS steps whose partial failures this fixture injects.
+        self.inner.add_route(dest, via)
+    }
+
     fn default_via_tun(&mut self) -> Result<()> {
         let state = UpState::load(&self.state_path()).expect("journal before route changes");
         assert!(state.applied.contains(&AppliedChange::DefaultViaTun));
@@ -82,7 +88,19 @@ fn check_partial_failure(fail_dns: bool) {
         "dns_mode": "tunnel",
     }))
     .expect("config");
-    assert!(lifecycle::up(&mut platform, &config).is_err());
+    let error = lifecycle::up(&mut platform, &config).expect_err("injected partial failure");
+    let expected = if fail_dns {
+        "partial DNS failure"
+    } else {
+        "second /1 failed"
+    };
+    assert!(
+        matches!(&error, ClientError::PlatformError(message) if message == expected),
+        "expected injected failure {expected:?}, got {error}"
+    );
+    assert!(platform
+        .replayed
+        .contains(&AppliedChange::DirectRoute("10.0.0.0/8".into())));
     assert!(platform.replayed.contains(&AppliedChange::DefaultViaTun));
     if fail_dns {
         assert!(platform
