@@ -29,7 +29,7 @@ class ConfigStore(context: Context) {
         saveBook(loadBook().updateActive(ClientSettings(server, sni, psk, caPem)))
     }
 
-    /** Save the app picker selection (empty = all apps); shared by every profile. */
+    /** Save the app picker selection (empty = no app in the tunnel); shared by every profile. */
     fun setAllowedApps(apps: Set<String>) {
         // A fresh set: SharedPreferences must not keep a reference we mutate.
         prefs.edit().putStringSet(KEY_APPS, HashSet(apps)).apply()

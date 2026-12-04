@@ -206,7 +206,7 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 | 6 | Wintun path Windows (like v2rayN) | ✅ (wintun 0.5.1; live session and traffic vs VPS proven) |
 | 7 | Linux TUN full tunnel + rollback | ❌ (route/DNS planner exists; `/dev/net/tun` open not implemented) |
 | 8 | .NET hosts self-contained win/linux | ✅ (both build 0/0) |
-| 9 | Android+TV split default all | 🔄 (core + host: all/allow from the picker; device check pending) |
+| 9 | Android+TV split default bypass (only checked apps tunnel) | 🔄 (core + host: empty allow list; device check pending) |
 | 10 | G2 static fallback | ✅ (decision + accept-loop tested) |
 | 11 | force_cleanup restores network+DNS | 🔄 (idempotent core green; live pending privs) |
 | 12 | DEPLOY_LINUX/WINDOWS (personal, from scratch) | ✅ (install/uninstall + checks green) |

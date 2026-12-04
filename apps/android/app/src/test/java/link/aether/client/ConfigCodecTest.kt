@@ -67,7 +67,7 @@ class ConfigCodecTest {
     }
 
     @Test
-    fun minimalSettingsBecomeAClientSectionWithSplitAll() {
+    fun minimalSettingsBecomeAClientSectionWithAnEmptyAllowList() {
         val doc = JSONObject(ConfigCodec.toCoreJson(ClientSettings(server = "vpn.example.com", psk = "secret-0123456789")))
         val client = doc.getJSONObject("client")
 
@@ -76,7 +76,7 @@ class ConfigCodecTest {
         assertFalse(client.has("outer_sni"))
         assertFalse(client.has("tls"))
         val split = client.getJSONObject("android").getJSONObject("split")
-        assertEquals("all", split.getString("mode"))
+        assertEquals("allow", split.getString("mode"))
         assertEquals(0, split.getJSONArray("apps").length())
     }
 

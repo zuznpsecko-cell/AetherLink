@@ -98,11 +98,13 @@ class AetherVpnService : VpnService() {
         }
         when (outcome) {
             is ConnectOutcome.Connected -> {
-                // Split default is mode all: every app goes through the tunnel.
-                val scope = if (outcome.appsMode == AppsMode.ALL) {
-                    getString(R.string.scope_all_apps)
-                } else {
-                    getString(R.string.scope_some_apps)
+                // Split default is an empty allow list: every app bypasses
+                // the tunnel. Only checked apps (or a config's `mode: all`)
+                // are tunnelled.
+                val scope = when {
+                    outcome.appsMode == AppsMode.ALL -> getString(R.string.scope_all_apps)
+                    settings.allowedApps.isEmpty() -> getString(R.string.scope_no_apps)
+                    else -> getString(R.string.scope_some_apps)
                 }
                 val skipped = if (outcome.skippedApps.isEmpty()) {
                     ""

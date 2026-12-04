@@ -101,7 +101,9 @@ text
 
 ### 1.5. Split apps
 Только **Android / Android TV / Google TV**.  
-Default: `mode: all`.  
+Default: пустой allow-список — все приложения идут в обход туннеля; в туннеле
+только выбранные приложения (`mode: allow`, пустой список = ни одно).
+
 Windows/Linux — без per-app split.
 
 ---
@@ -303,8 +305,8 @@ routing:
   default_action: tunnel
   rules: []
 
-# Android only:
-# split_tunnel: { mode: all, apps: [] }
+# Android only: empty apps = all apps bypass; listed apps go through the tunnel.
+# split_tunnel: { mode: allow, apps: [] }
 Server:
 
 YAML
@@ -363,7 +365,7 @@ deploy scripts + lifecycle tests
 dns_mode: tunnel only when connected
 kill_switch: false
 LAN direct: true
-split: Android only, default all
+split: Android only, default allow with an empty list (all apps bypass)
 fallback: static only
 fingerprint: rust core best-effort
 13. DECISIONS must record

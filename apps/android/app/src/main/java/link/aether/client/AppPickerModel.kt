@@ -4,8 +4,9 @@ data class AppEntry(val label: String, val packageName: String)
 
 /**
  * App picker state: installed launchable apps, the current search and the
- * selection. Empty selection = every app goes through the tunnel; otherwise
- * only the selected ones (`android.split.mode: allow`).
+ * selection. The checked apps are the only ones in the tunnel
+ * (`android.split.mode: allow`); an empty selection means every app bypasses
+ * it.
  */
 class AppPickerModel(apps: List<AppEntry>, selected: Set<String>) {
     private val all: List<AppEntry> = apps

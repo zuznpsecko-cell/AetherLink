@@ -13,10 +13,10 @@
     <string name="action_connect">Подключить</string>
     <string name="action_disconnect">Отключить</string>
 
-    <string name="apps_all">Приложения: все</string>
+    <string name="apps_none">Приложения: все в обход</string>
     <string name="apps_selected">Приложения: выбрано %1$d</string>
-    <string name="apps_all_hint">Ничего не выбрано: через туннель идут все приложения</string>
-    <string name="apps_reset">Все приложения</string>
+    <string name="apps_empty_hint">Ничего не выбрано: все приложения идут в обход туннеля</string>
+    <string name="apps_reset">Сбросить выбор</string>
     <string name="apps_loading">Загрузка списка…</string>
     <string name="app_row">%1$s\n%2$s</string>
 
@@ -31,6 +31,7 @@
 
     <string name="scope_all_apps">все приложения</string>
     <string name="scope_some_apps">выбранные приложения</string>
+    <string name="scope_no_apps">все приложения в обход</string>
     <string name="skipped_apps">Не установлены: %1$s</string>
 
     <string name="problem_server_missing">укажите сервер</string>

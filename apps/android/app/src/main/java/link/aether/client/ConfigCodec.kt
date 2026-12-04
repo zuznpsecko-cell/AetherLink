@@ -9,7 +9,7 @@ data class ClientSettings(
     val sni: String = "",
     val psk: String = "",
     val caPem: String = "",
-    /** Empty = every app goes through the tunnel; otherwise only these. */
+    /** Apps that go through the tunnel; empty = every app bypasses it. */
     val allowedApps: Set<String> = emptySet(),
 ) {
     // The PSK must never reach logs, crash reports or debugger dumps.
@@ -88,10 +88,11 @@ object ConfigCodec {
         val ca = settings.caPem.trim()
         if (ca.isNotEmpty()) client.put("tls", JSONObject().put("ca_pem", ca))
 
-        // Split default: mode "all" (every app). A selection means "only these".
+        // Split default: an allow list. Empty means no app goes through the
+        // tunnel; every app bypasses it. Only the checked apps are tunnelled.
         val apps = settings.allowedApps.filter { it.isNotBlank() }.sorted()
         val split = JSONObject()
-            .put("mode", if (apps.isEmpty()) "all" else "allow")
+            .put("mode", "allow")
             .put("apps", JSONArray(apps))
         client.put("android", JSONObject().put("split", split))
 

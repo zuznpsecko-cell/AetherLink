@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         val selected = store.load().allowedApps.size
         apps.text = if (selected == 0) {
-            getString(R.string.apps_all)
+            getString(R.string.apps_none)
         } else {
             getString(R.string.apps_selected, selected)
         }
