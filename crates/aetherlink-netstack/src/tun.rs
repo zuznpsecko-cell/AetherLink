@@ -27,7 +27,9 @@ pub const BRINGUP_ATTEMPTS: u32 = 10;
 pub const AETHER_ADAPTER_GUID: u128 = 0x07d1_ebc5_ab49_47f2_97b5_3558_c980_3b31;
 
 /// Attempts to create the adapter with [`AETHER_ADAPTER_GUID`] before falling
-/// back to a random GUID (the old behavior).
+/// back to a random GUID (the old behavior). Only `create_adapter` (Windows)
+/// uses it; gated so Linux/Android builds do not trip `dead_code`.
+#[cfg(windows)]
 const GUID_CREATE_ATTEMPTS: u32 = 3;
 
 /// Delay before the next bring-up attempt: `50, 100, 200, 400, 800, 1000…` ms.
@@ -617,32 +619,39 @@ impl TunInterface {
     ///
     /// Returns the parked handle; drop it to close the adapter, or call
     /// [`ReusableAdapter::remove`] to delete it explicitly.
-    pub fn park(mut self) -> Result<ReusableAdapter> {
+    pub fn park(self) -> Result<ReusableAdapter> {
         #[cfg(windows)]
         {
-            let adapter = self.adapter.take().ok_or_else(|| {
-                NetstackError::TunError(format!("wintun park '{}': no adapter held", self.name))
+            // Rebind as mutable here, not in the signature: on non-Windows
+            // targets `self` is never mutated and `mut self` trips
+            // `unused_mut` (a hard error under `clippy -D warnings`).
+            let mut this = self;
+            let adapter = this.adapter.take().ok_or_else(|| {
+                NetstackError::TunError(format!("wintun park '{}': no adapter held", this.name))
             })?;
             // Ends the ring session (device goes dark); the adapter stays.
-            self.session = None;
-            crate::debug_log(&format!("wintun parked adapter '{}' for reuse", self.name));
+            this.session = None;
+            crate::debug_log(&format!("wintun parked adapter '{}' for reuse", this.name));
             Ok(ReusableAdapter {
-                name: self.name.clone(),
-                mtu: self.mtu,
+                name: this.name.clone(),
+                mtu: this.mtu,
                 adapter,
             })
         }
         #[cfg(target_os = "linux")]
         {
+            // Same rebind as the Windows arm: keep `mut` off the signature so
+            // targets without a mutating arm do not trip `unused_mut`.
             // Keeping the descriptor open keeps the interface installed; the
             // session simply moves into the parked handle.
-            let tun = self.tun.take().ok_or_else(|| {
-                NetstackError::TunError(format!("tun park '{}': no device held", self.name))
+            let mut this = self;
+            let tun = this.tun.take().ok_or_else(|| {
+                NetstackError::TunError(format!("tun park '{}': no device held", this.name))
             })?;
-            crate::debug_log(&format!("tun parked '{}' (fd kept open)", self.name));
+            crate::debug_log(&format!("tun parked '{}' (fd kept open)", this.name));
             Ok(ReusableAdapter {
-                name: self.name.clone(),
-                mtu: self.mtu,
+                name: this.name.clone(),
+                mtu: this.mtu,
                 tun: Some(tun),
             })
         }
