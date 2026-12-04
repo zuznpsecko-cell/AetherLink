@@ -64,7 +64,8 @@ pub enum AppsMode {
 pub struct AppsSpec {
     /// Which list `packages` means.
     pub mode: AppsMode,
-    /// Package names (empty for `all`).
+    /// Package names for `allow` / `deny` (empty for `all`; an empty `allow`
+    /// list means no app goes through the tunnel).
     pub packages: Vec<String>,
 }
 
@@ -96,8 +97,8 @@ impl AndroidPlan {
     /// Build the plan for a config plus an explicit split selection.
     ///
     /// Fails with [`ClientError::ConfigError`] when the split selection is
-    /// inconsistent (empty allow list, `0.0.0.0/0` in `subnets`, bad package
-    /// name, malformed CIDR).
+    /// inconsistent (`0.0.0.0/0` in `subnets`, bad package name, malformed
+    /// CIDR).
     pub fn from_split(config: &ClientConfig, split: &AndroidSplit) -> Result<Self> {
         validate_split(split)?;
         let apps = AppsSpec {
@@ -154,7 +155,7 @@ impl Default for AndroidSplit {
 pub enum SplitMode {
     /// Everything through the tunnel.
     All,
-    /// Only `apps`.
+    /// Only `apps`; an empty list means no app goes through the tunnel.
     Allow,
     /// Everything except `apps`.
     Deny,
@@ -184,21 +185,26 @@ pub fn validate_split(split: &AndroidSplit) -> Result<()> {
                 ));
             }
         }
-        SplitMode::Allow | SplitMode::Deny => {
-            let label = if split.mode == SplitMode::Allow {
-                "allow"
-            } else {
-                "deny"
-            };
+        SplitMode::Allow => {
+            // An empty allow list is the "all apps bypass the tunnel" default:
+            // the host still allows itself so Android does not widen an empty
+            // allow list to every app (see `VpnBuilderSpec.applyTo`).
+            if !split.subnets.is_empty() {
+                return Err(ClientError::ConfigError(
+                    "allow mode does not take subnet list".to_string(),
+                ));
+            }
+        }
+        SplitMode::Deny => {
             if split.apps.is_empty() {
-                return Err(ClientError::ConfigError(format!(
-                    "{label} mode needs at least one package"
-                )));
+                return Err(ClientError::ConfigError(
+                    "deny mode needs at least one package".to_string(),
+                ));
             }
             if !split.subnets.is_empty() {
-                return Err(ClientError::ConfigError(format!(
-                    "{label} mode does not take subnet list"
-                )));
+                return Err(ClientError::ConfigError(
+                    "deny mode does not take subnet list".to_string(),
+                ));
             }
         }
         SplitMode::Subnets => {

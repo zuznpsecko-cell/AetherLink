@@ -93,6 +93,17 @@ class VpnBuilderSpecTest {
     }
 
     @Test
+    fun emptyAllowListKeepsEveryOtherAppOutAndAllowsOnlyOurselves() {
+        val sink = RecordingSink(setOf("link.aether.client"))
+
+        val skipped = VpnBuilderSpec.parse(plan("allow")).applyTo(sink, "link.aether.client")
+
+        assertEquals(emptyList<String>(), skipped)
+        assertEquals(listOf("allow link.aether.client"), sink.calls.filter { it.startsWith("allow") })
+        assertTrue(sink.calls.none { it.startsWith("deny") })
+    }
+
+    @Test
     fun allowListWithNothingInstalledDoesNotWidenToEveryApp() {
         val sink = RecordingSink(setOf("link.aether.client"))
         val spec = VpnBuilderSpec.parse(plan("allow", "\"org.gone\""))

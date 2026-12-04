@@ -17,9 +17,9 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 
 /**
- * One list of launchable apps with checkboxes and a search box. Nothing
- * checked = every app goes through the tunnel; otherwise only the checked
- * ones. Every toggle is saved at once and applies on the next connect.
+ * One list of launchable apps with checkboxes and a search box. Only the
+ * checked apps go through the tunnel; nothing checked means every app
+ * bypasses it. Every toggle is saved at once and applies on the next connect.
  */
 class AppPickerActivity : ComponentActivity() {
     private lateinit var store: ConfigStore
@@ -98,7 +98,7 @@ class AppPickerActivity : ComponentActivity() {
 
     private fun renderSummary() {
         val count = model.selected.size
-        summary.text = if (count == 0) getString(R.string.apps_all_hint) else getString(R.string.apps_selected, count)
+        summary.text = if (count == 0) getString(R.string.apps_empty_hint) else getString(R.string.apps_selected, count)
     }
 
     private inner class AppsAdapter : BaseAdapter() {

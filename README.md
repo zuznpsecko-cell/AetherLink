@@ -49,7 +49,7 @@ old single-server configs migrate to a `default` profile. Logs:
 Android interface and split tunneling, connects with the socket
 `VpnService.protect()`-ed through a JNI callback, and pumps the detached
 `establish()` fd. The app has two screens: server settings + Connect/status,
-and an app picker (empty list = all apps in the tunnel, non-empty =
+and an app picker (empty list = every app bypasses the tunnel, checked apps =
 allowlist). Connection settings are kept as named profiles (add, rename,
 delete, import from a `.aether` file as a new profile, export), mirroring the
 desktop GUI (DEC-013); the app selection is shared across profiles. The VPN

@@ -141,6 +141,23 @@ fn allow_mode_keeps_the_full_tunnel_and_sets_the_package_list() {
 }
 
 #[test]
+fn empty_allow_list_means_every_app_bypasses() {
+    let plan = plan_for(&AndroidSplit {
+        mode: SplitMode::Allow,
+        apps: vec![],
+        subnets: vec![],
+    });
+
+    assert_eq!(plan["apps"], json!({ "mode": "allow", "packages": [] }));
+    let routes = routes_of(&plan);
+    assert!(routes.contains(&("0.0.0.0".to_string(), 0)), "{routes:?}");
+    assert!(
+        routes.contains(&("10.255.0.1".to_string(), 32)),
+        "DNS route must stay explicit: {routes:?}"
+    );
+}
+
+#[test]
 fn deny_mode_marks_the_list_as_deny() {
     let plan = plan_for(&AndroidSplit {
         mode: SplitMode::Deny,
@@ -180,14 +197,6 @@ fn subnets_mode_routes_only_those_prefixes_plus_dns() {
 #[test]
 fn inconsistent_split_selections_are_rejected() {
     let cases: Vec<(AndroidSplit, &str)> = vec![
-        (
-            AndroidSplit {
-                mode: SplitMode::Allow,
-                apps: vec![],
-                subnets: vec![],
-            },
-            "at least one package",
-        ),
         (
             AndroidSplit {
                 mode: SplitMode::Deny,

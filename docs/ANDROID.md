@@ -7,7 +7,7 @@
 |---|---|
 | Ядро для Android (Phase 1: план интерфейса, split, `connect_protected`, `AndroidTun`, cleanup, inline CA) | ✅ готово, тесты на хосте (журнал ниже) |
 | FFI/JNI (`crates/aetherlink-ffi/src/android_api.rs`, `jni.rs`) | ✅ 9 JNI-функций: `clientCreate/Plan/Connect/AttachTun/Status/Disconnect/Free`, `lastError`, `forceCleanup`; `clientConnect` защищает сокет через `AetherCore.protectFd` → `VpnService.protect`; panic-safe, отложенный `clientFree` (DEC-024) |
-| Kotlin-хост (`apps/android`) | ✅ 18 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, `ProfileBook`, `ProfileFile`, `VpnWidgetProvider`/`VpnWidgetRenderer`/`WidgetToggle` (виджет рабочего стола), L1-тесты Robolectric |
+| Kotlin-хост (`apps/android`) | ✅ 18 файлов: `MainActivity`, `AppPickerActivity`, `AetherVpnService` (foreground, worker-поток), `ConfigStore`, `ProfileBook`, `ProfileFile`, `VpnWidgetProvider`/`VpnWidgetRenderer`/`WidgetToggle` (виджет рабочего стола), L1-тесты Robolectric; split по умолчанию — всё в обход, в туннель идут только выбранные приложения |
 | CI | ✅ job `android`: clippy под Android, `.so` для 3 ABI, Kotlin L1, APK-артефакт `android-debug` |
 | Сквозной туннель на устройстве | ⏳ не проверен (L2: нужен телефон/эмулятор и сервер) |
 
@@ -80,8 +80,8 @@
   туннель (L2) нужно проверить руками (см. «Проверка на устройстве»).
 - PSK хранится в `SharedPreferences` private mode без шифрования (как YAML
   на десктопе); `allowBackup=false`, чтобы он не уходил в облачный бэкап.
-- В UI только режимы `all` / `allow`; `deny` и `subnets` ядро умеет, но из
-  приложения их не задать.
+- В UI только allow-список (пустой = ни одно приложение в туннеле);
+  `all` / `deny` / `subnets` ядро умеет, но из приложения их не задать.
 - Нет автопереподключения при смене сети: обрыв pump → состояние «Ошибка»,
   подключаться заново кнопкой.
 - C ABI по-прежнему staging'ует `aether_client_android_set_tun_fd` /
@@ -131,8 +131,9 @@ APK собирает и CI (артефакт `android-debug` в job `android`).
 2. «Подключить» → разрешить уведомления и VPN → статус «Подключено».
 3. Проверить: браузер открывает сайты, `adb shell dumpsys connectivity`
    показывает VPN, `adb logcat | Select-String aether` без ошибок.
-4. «Приложения» → отметить одно приложение → переподключиться: через туннель
-   идёт только оно.
+4. «Приложения» → по умолчанию ничего не отмечено, весь трафик идёт в обход
+   туннеля; отметить одно приложение → переподключиться: через туннель идёт
+   только оно.
 5. Остановить сервер → в течение пары секунд статус «Ошибка: Туннель
    оборвался», интернет возвращается.
 6. Добавить виджет AetherLink на домашний экран: одна кнопка питания 1×1,
@@ -179,7 +180,9 @@ PSK и CA редактируют **активный** профиль; списо
 подключении). Не установленные приложения пропускаются и показываются в
 статусе.
 
-- список приложений пуст → весь трафик в туннеле (`mode: all`);
+- список приложений пуст → все приложения идут в обход туннеля
+  (`mode: allow` с пустым списком; сам клиент остаётся единственным
+  разрешённым пакетом, иначе Android завернул бы в туннель всё);
 - выбраны приложения → через туннель только они (`mode: allow`);
 - `deny` и `subnets` — только через конфиг (advanced, в UI не выводятся);
 - IPv6 блокируется «чёрной дырой» (`fd00:1::1/64` + `::/0`), не tunnelируется;
@@ -228,6 +231,7 @@ P3-R1 UI + FGS + config store | python-эмуляция check_android_host.ps1; 
 P4-R1 split apply + picker | VpnBuilderSpecTest, AppPickerModelTest | RED: n/a (как P2-R2) | GREEN: pending (CI) — all/allow/deny, IPv6 black hole, пропуск не установленных пакетов, пустой allow не расширяется до «все приложения» | этот PR
 L2 device | ручная проверка (раздел «Проверка на устройстве») | RED: — | GREEN: pending (нужен телефон/эмулятор + сервер) | —
 W1-R1 виджет рабочего стола | (тесты написаны вместе с кодом, локально нет JDK/SDK — RED, как P2-R2, не наблюдался); CI job android: `./gradlew testDebugUnitTest` | RED: n/a | GREEN: pending (CI) — WidgetToggleTest (матрица решений: connect/disconnect/open-app/ignore, настройки раньше согласия), VpnWidgetTest (RemoteViews: профиль+состояние+кнопка; toggle → ACTION_CONNECT / ACTION_DISCONNECT; без согласия и с битыми настройками — открытие приложения с EXTRA_AUTO_CONNECT, сервис не стартует) | этот PR
+P4-R6 split default bypass | cargo test -p aetherlink-client --test android_plan --test config_android; Push-Location apps\android; .\gradlew.bat testDebugUnitTest; Pop-Location; .\scripts\check_android_host.ps1 | RED: n/a — поведение изменено по запросу, тесты обновлены вместе с кодом (старые ожидали `mode: all` для пустого списка и запрещали пустой allow) | GREEN: android_plan 10/10, config_android 8/8; Kotlin 75/75 (9 suite); host contract PASS. Полный `cargo test -p aetherlink-client` — один несвязанный сбой `connect_protected::protected_connect_honours_the_deadline`: на этой машине TEST-NET-1 принимает TCP и упирается в TLS-таймаут вместо PlatformError | локально
 ```
 
 Примечание к G1: долги baseline, перечисленные в P0-R3 и G1 (88 предупреждений

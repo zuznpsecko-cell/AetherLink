@@ -61,9 +61,10 @@ data class VpnBuilderSpec(
                 for (pkg in packages) {
                     if (sink.addAllowedApplication(pkg)) added++ else skipped += pkg
                 }
-                // An allow list where nothing could be added would make
-                // Android route *every* app into the tunnel. Keep "only these"
-                // by allowing just ourselves.
+                // An empty allow list (the default: every app bypasses the
+                // tunnel) or one where nothing could be added would make
+                // Android route *every* app into the tunnel. Keep the
+                // selection by allowing just ourselves.
                 if (added == 0) sink.addAllowedApplication(selfPackage)
             }
             AppsMode.DENY -> packages.forEach { if (!sink.addDisallowedApplication(it)) skipped += it }

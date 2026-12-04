@@ -53,6 +53,18 @@ fn android_split_allow_list_reaches_the_plan() {
 }
 
 #[test]
+fn empty_allow_list_means_no_app_goes_through_the_tunnel() {
+    let mut client = base_client();
+    client["android"] = json!({
+        "split": { "mode": "allow", "apps": [], "subnets": [] }
+    });
+
+    let plan = plan_for(client);
+
+    assert_eq!(plan["apps"], json!({ "mode": "allow", "packages": [] }));
+}
+
+#[test]
 fn missing_android_section_means_all_apps_and_no_regression() {
     let plan = plan_for(base_client());
 
@@ -83,7 +95,7 @@ fn invalid_android_split_is_a_config_error() {
     let cases = [
         (json!({ "mode": "bogus" }), "mode"),
         (
-            json!({ "mode": "allow", "apps": [] }),
+            json!({ "mode": "deny", "apps": [] }),
             "at least one package",
         ),
         (json!({ "mode": "allow", "apps": ["bad app"] }), "package"),
