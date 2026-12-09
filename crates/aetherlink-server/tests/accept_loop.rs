@@ -180,6 +180,12 @@ fn bad_auth_gets_static_without_banner() {
     .encode(&mut hb);
     stream.write_all(&hb).expect("header");
     stream.write_all(&[0xABu8; 64]).expect("bad auth body");
+    // A failing AUTH is followed by an ordinary HTTP request: the fallback is
+    // the static origin, so it answers the request the peer actually sends
+    // (the AUTH exchange reads exactly 1+24+64 bytes and over-reads nothing).
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
+        .expect("http request");
     stream.flush().expect("flush");
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).expect("read static");

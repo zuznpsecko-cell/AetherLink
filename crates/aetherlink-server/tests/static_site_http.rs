@@ -19,7 +19,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aetherlink_server::accept::{Path, ServerCtx};
+use aetherlink_server::accept::Path;
 use aetherlink_server::static_site::{Site, SiteSettings};
 
 const PSK: &[u8] = b"static-site-test-psk-32-bytes-ok!!";
@@ -27,27 +27,6 @@ const PSK: &[u8] = b"static-site-test-psk-32-bytes-ok!!";
 /// The site as deployed, straight from the repository.
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback")
-}
-
-fn ctx() -> ServerCtx {
-    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
-    let chain = vec![rustls::pki_types::CertificateDer::from(
-        key.cert.der().to_vec(),
-    )];
-    let key_der = key.key_pair.serialize_der();
-    let tls = Arc::new(aetherlink_core::tls::server_config(chain, &key_der).expect("tls cfg"));
-    ServerCtx {
-        tls,
-        psk: PSK.to_vec(),
-        cache: aetherlink_crypto::auth::NonceCache::new(),
-        site: Arc::new(Site::load(fixture_dir(), SiteSettings::default()).expect("site")),
-        dns_upstream: vec!["1.1.1.1:53".to_string()],
-        blocklist: aetherlink_server::blocklist::Blocklist::default(),
-        egress: aetherlink_server::egress::EgressPolicy::permissive(),
-        live_connections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        max_connections: aetherlink_server::accept::DEFAULT_MAX_CONNECTIONS,
-        max_streams: aetherlink_server::accept::DEFAULT_MAX_STREAMS,
-    }
 }
 
 /// Client TLS stream trusting anything (test-only, self-signed localhost).
