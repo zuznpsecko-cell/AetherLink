@@ -189,10 +189,13 @@ fn read_response(
     // A bodiless status carries no bytes even though it may advertise a
     // length (`HEAD` is handled by the caller, which knows the method).
     let bodiless = head.starts_with("HTTP/1.1 304") || head.starts_with("HTTP/1.1 204");
-    let mut body = vec![0u8; len];
-    if len > 0 && !bodiless && expects_body {
+    let body = if len > 0 && !bodiless && expects_body {
+        let mut body = vec![0u8; len];
         stream.read_exact(&mut body).expect("read body");
-    }
+        body
+    } else {
+        Vec::new()
+    };
     Response { head, body }
 }
 
