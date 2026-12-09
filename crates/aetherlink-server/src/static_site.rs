@@ -144,7 +144,6 @@ pub struct SiteSettings {
 
 // Both fields are off/absent by default, which is exactly `derive`d.
 
-
 /// A loaded static site: the canonical root plus the site's own template.
 pub struct Site {
     /// Canonicalized root; every served file must resolve inside it.
