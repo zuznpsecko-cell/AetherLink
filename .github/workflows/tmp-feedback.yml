@@ -1,8 +1,9 @@
 name: tmp-feedback
 
 # TEMPORARY: the sandbox has no Rust toolchain and job logs are unreachable,
-# so this job ships rustfmt's diff as an artifact and surfaces clippy/test
-# failures as annotations. Delete before the PR is merged.
+# so this job publishes rustfmt's diff, clippy's diagnostics and the test
+# failures into the check-run summary (readable over the API). Delete before
+# the PR is merged.
 
 on:
   push:
@@ -19,62 +20,44 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
-      - name: rustfmt diff
+      - name: rustfmt
         run: |
           cargo fmt --all
-          git diff > /tmp/fmt.diff
-          wc -l /tmp/fmt.diff
-          git diff --name-only
+          {
+            echo "### rustfmt"
+            echo '```diff'
+            git diff
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fmt-diff
-          path: /tmp/fmt.diff
-
-      - name: clippy (server crate)
-        env:
-          CARGO_TERM_COLOR: never
-        run: |
-          set +e
-          cargo clippy --locked -p aetherlink-server --all-targets -- -D warnings \
-            > /tmp/clippy.txt 2>&1
-          code=$?
-          python3 - <<'PY'
-          import re, urllib.parse
-          lines = [l.rstrip() for l in open("/tmp/clippy.txt", encoding="utf-8",
-                                            errors="replace")]
-          keep = []
-          for line in lines:
-              if re.match(r"^(error|warning)", line):
-                  keep.append(line)
-              elif line.lstrip().startswith("-->"):
-                  keep.append("   " + line.strip())
-          text = "\n".join(keep) if keep else "(clean)"
-          print("::notice::clippy lines: %d" % len(keep))
-          step = 9000
-          for i in range(0, min(len(text), 80000), step):
-              print("::error::clippy%0A" + urllib.parse.quote(text[i:i + step]))
-          PY
-          exit $code
-
-      - name: tests (server crate)
+      - name: clippy
         if: always()
         env:
           CARGO_TERM_COLOR: never
         run: |
           set +e
-          cargo test --locked -p aetherlink-server -- --nocapture > /tmp/test.txt 2>&1
+          cargo clippy --locked --workspace --all-targets -- -D warnings > /tmp/clippy.txt 2>&1
           code=$?
-          python3 - <<'PY'
-          import urllib.parse
-          lines = open("/tmp/test.txt", encoding="utf-8", errors="replace").read().splitlines()
-          keep = [l for l in lines if l.startswith("test ") or "panicked" in l
-                  or l.startswith("failures") or l.startswith("---- ")
-                  or "FAILED" in l or l.startswith("test result")]
-          text = "\n".join(keep[-150:]) if keep else "(no test output)"
-          print("::notice::test lines: %d" % len(keep))
-          step = 9000
-          for i in range(0, min(len(text), 80000), step):
-              print("::error::tests%0A" + urllib.parse.quote(text[i:i + step]))
-          PY
+          {
+            echo "### clippy (exit $code)"
+            echo '```'
+            grep -E "^(error|warning)|^\s+-->|^\s+= " /tmp/clippy.txt | head -300
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: tests
+        if: always()
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e
+          cargo test --locked --workspace --all-targets > /tmp/test.txt 2>&1
+          code=$?
+          {
+            echo "### tests (exit $code)"
+            echo '```'
+            grep -E "^test |panicked|^---- |^failures|test result" /tmp/test.txt | tail -200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit $code
