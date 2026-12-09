@@ -1,0 +1,22 @@
+name: tmp-fmt
+on:
+  push:
+    branches: [arena/1f5f93f4-aetherlink]
+permissions:
+  contents: write
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: |
+          cargo fmt --all
+          git diff --quiet && exit 0
+          git config user.name "aetherlink-fmt"
+          git config user.email "fmt@users.noreply.github.com"
+          git add -A
+          git commit -m "style: cargo fmt --all"
+          git push origin HEAD:arena/1f5f93f4-aetherlink
