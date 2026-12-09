@@ -124,7 +124,7 @@ const SITE_BRAND: &str = "СелМедиа";
 const SITE_HOST: &str = "selmedia.ru";
 
 /// Optional knobs for the served site (`server.*` config keys, all optional).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SiteSettings {
     /// Fixes the canonical host of rendered pages (`<link rel="canonical">`).
     ///
@@ -142,14 +142,8 @@ pub struct SiteSettings {
     pub canonical_links: bool,
 }
 
-impl Default for SiteSettings {
-    fn default() -> Self {
-        Self {
-            canonical_host: None,
-            canonical_links: false,
-        }
-    }
-}
+// Both fields are off/absent by default, which is exactly `derive`d.
+
 
 /// A loaded static site: the canonical root plus the site's own template.
 pub struct Site {
@@ -315,11 +309,9 @@ impl Site {
         match request.method {
             Method::Get | Method::Head => self.respond_get(request),
             // Static hosting answers 405 (not a proxy error) to writes.
-            Method::Other => {
-                let mut response = self.error_response_inner(405, "Method Not Allowed", request);
-                response.allow = Some("GET, HEAD, OPTIONS");
-                response
-            }
+            Method::Other => self
+                .error_response_inner(405, "Method Not Allowed", request)
+                .with_allow("GET, HEAD, OPTIONS"),
         }
     }
 
@@ -1359,15 +1351,6 @@ fn find_seq_ring(buf: &VecDeque<u8>, needle: &[u8], from: usize) -> Option<usize
     })
 }
 
-/// Find `needle` in `haystack` (no allocation).
-fn find_seq(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    (0..=haystack.len() - needle.len())
-        .find(|&index| &haystack[index..index + needle.len()] == needle)
-}
-
 /// Remove and return the first `n` bytes.
 fn take(buf: &mut VecDeque<u8>, n: usize) -> Vec<u8> {
     let n = n.min(buf.len());
@@ -1401,10 +1384,10 @@ fn confine(root: &Path, candidate: &Path) -> Option<PathBuf> {
 /// Strip the template's own `<title>` and `<meta name="description">` so the
 /// server can put per-page metadata in their place.
 ///
-/// Returns the stripped template, the offset where the removed title was (or
-/// `</head>`, when the file has no title) — the point where every rendered page
-/// injects its metadata — and how many tags were removed. Keeping exactly one
-/// of each tag is what makes the home page render identically to the file
+/// Returns the stripped template, the offset where the first removed tag was
+/// (or `</head>`, when the file had none) — the point where every rendered page
+/// injects its metadata — and the removed bytes themselves. Putting exactly
+/// those bytes back is what makes the home page render identically to the file
 /// while an error page does not carry the home page's description.
 fn strip_metadata(template: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -1437,7 +1420,7 @@ fn strip_metadata(template: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
     // range (instead of at a bare offset) means the home page can be made
     // byte-identical to the file even when only one of the two tags exists:
     // the server never adds a tag the file did not have.
-    let mut original: Option<Vec<u8>> = None;
+    let mut original: Vec<u8> = Vec::new();
     for (start, end) in spans {
         if start < cursor {
             continue; // overlapping span: keep the first one
@@ -1445,8 +1428,10 @@ fn strip_metadata(template: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
         out.extend_from_slice(&template[cursor..start]);
         if split.is_none() {
             split = Some(out.len());
-            original = Some(template[start..end].to_vec());
         }
+        // Every removed tag goes back, not just the first: a page with both
+        // a title and a description must round-trip byte for byte.
+        original.extend_from_slice(&template[start..end]);
         cursor = end;
     }
     out.extend_from_slice(&template[cursor..]);
@@ -1460,7 +1445,7 @@ fn strip_metadata(template: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
             .min()
             .unwrap_or(out.len())
     });
-    (out, split, original.unwrap_or_default())
+    (out, split, original)
 }
 
 /// ASCII case-insensitive substring search.
@@ -1622,6 +1607,16 @@ fn civil_from_days(days: i64) -> (i64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Find `needle` in `haystack` (no allocation). Only the tests need it:
+    /// the request path uses the ring-buffer form, `find_seq_ring`.
+    fn find_seq(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        if needle.is_empty() || haystack.len() < needle.len() {
+            return None;
+        }
+        (0..=haystack.len() - needle.len())
+            .find(|&index| &haystack[index..index + needle.len()] == needle)
+    }
 
     const TEMPLATE: &str = concat!(
         "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">",
