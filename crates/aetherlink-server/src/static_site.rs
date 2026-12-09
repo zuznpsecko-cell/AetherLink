@@ -373,8 +373,15 @@ impl Site {
         // `$uri.html` convention every static host implements: the site links
         // extensionless URLs so they can never drift out of sync with the
         // files. `/services.html` therefore works too (exact match first).
+        //
+        // A trailing separator is a directory request: `try_files $uri
+        // $uri.html` does not append `.html` after `/`, so `/services/` is a
+        // miss on any static host and must be one here too.
+        let directory_request = path.ends_with('/');
         let meta = match std::fs::metadata(&candidate) {
             Ok(meta) => meta,
+            // `/` itself is the root directory, handled below.
+            Err(_) if directory_request || path == "/" => return Resolution::Missing,
             Err(_) => match std::fs::metadata(html_sibling(&candidate)) {
                 Ok(meta) => {
                     candidate = html_sibling(&candidate);
@@ -1733,6 +1740,22 @@ mod tests {
         // A directory without index.html is a 403, not a 404.
         std::fs::create_dir_all(dir.join("empty")).expect("empty dir");
         assert!(matches!(site.resolve("/empty"), Resolution::Directory));
+    }
+
+    #[test]
+    fn trailing_slash_on_a_page_is_a_miss() {
+        // `try_files $uri $uri.html` never appends `.html` to a path ending in
+        // `/`, so `/services/` is a 404 on nginx and must be here too (a probe
+        // comparing the two would otherwise see a difference).
+        let (_dir, site) = site_with(&[
+            ("services.html", "<html>s</html>"),
+            ("cases/index.html", "<html>c</html>"),
+        ]);
+        assert!(matches!(site.resolve("/services"), Resolution::File(_)));
+        assert!(matches!(site.resolve("/services/"), Resolution::Missing));
+        // A real directory still resolves through its index.
+        assert!(matches!(site.resolve("/cases/"), Resolution::File(_)));
+        assert!(matches!(site.resolve("/"), Resolution::File(_)));
     }
 
     #[test]
