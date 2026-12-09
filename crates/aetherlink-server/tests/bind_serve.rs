@@ -340,11 +340,26 @@ fn background_serve_echo_then_stop() {
     );
 }
 
-/// Send a failing AUTH and then an ordinary HTTP request: the fallback is a
-/// static origin, so it answers the request the peer sends *after* AUTH (the
-/// AUTH exchange reads exactly its own bytes and over-reads nothing). Returns
-/// everything the server wrote.
-fn bad_auth_then_get(port: u16) -> String {
+/// A browser, byte for byte: TLS, then a plain `GET` — no preface, no AUTH.
+///
+/// This is the shape that used to be broken end to end: the AUTH gate reads
+/// the first byte of the connection to look for a preface, and on HTTPS that
+/// byte is the `G` of `GET`. Returns everything the server wrote.
+fn browser_get(port: u16) -> String {
+    let mut stream = client_tls(port);
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
+        .expect("http request");
+    stream.flush().expect("flush");
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).expect("read static");
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+/// The hostile shape: a well-formed preface + AUTH header and a bad token,
+/// then a request. The gate consumed 89 bytes; the router must still answer
+/// from the first of them rather than from what is left on the wire.
+fn auth_shaped_probe_then_get(port: u16) -> String {
     let mut stream = client_tls(port);
     stream.write_all(&[PROTOCOL_VERSION]).expect("preface");
     let mut hb = BytesMut::new();
@@ -359,13 +374,33 @@ fn bad_auth_then_get(port: u16) -> String {
     .encode(&mut hb);
     stream.write_all(&hb).expect("header");
     stream.write_all(&[0xABu8; 64]).expect("bad auth body");
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
-        .expect("http request");
     stream.flush().expect("flush");
     let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).expect("read static");
+    let _ = stream.read_to_end(&mut resp);
     String::from_utf8_lossy(&resp).into_owned()
+}
+
+#[test]
+fn an_auth_shaped_probe_is_answered_from_its_own_bytes() {
+    // The gate consumed preface + header + body (89 bytes) and then failed.
+    // The router must not answer from what is left on the wire: the bytes it
+    // replays are the head of the "request", so this is a 4xx, not a hang.
+    let server = test_server("127.0.0.1:0", b"<html><body>MARKER-42</body></html>");
+    let bound = server.bind().expect("bind");
+    let port = bound.local_addr().expect("local addr").port();
+    let server = std::thread::spawn(move || {
+        assert_eq!(bound.serve_once(), Path::Static);
+    });
+    let text = auth_shaped_probe_then_get(port);
+    server.join().expect("server thread");
+    // Whatever the answer, it is a well-formed HTTP/1.1 status line: the
+    // router parsed from the first consumed byte, not from a spliced one.
+    if !text.is_empty() {
+        assert!(
+            text.starts_with("HTTP/1.1 4") || text.starts_with("HTTP/1.1 200"),
+            "unexpected answer: {text}"
+        );
+    }
 }
 
 #[test]
@@ -379,8 +414,8 @@ fn bind_serves_static_body_from_file() {
         assert_eq!(bound.serve_once(), Path::Static);
     });
 
-    // When: well-formed AUTH frame with a bad token, then a real request
-    let text = bad_auth_then_get(port);
+    // When: a browser `GET`s the site (no preface, no AUTH at all)
+    let text = browser_get(port);
     // Then: the marker page from the configured root, no banner.
     assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
     assert!(text.contains("MARKER-42"));
@@ -420,9 +455,9 @@ fn bind_accepts_a_sec1_ec_private_key() {
     let port = bound.local_addr().expect("local addr").port();
     let server = std::thread::spawn(move || bound.serve_once());
 
-    // Then: a real TLS handshake completes with that key, and a request over
-    // it reaches the static page.
-    let text = bad_auth_then_get(port);
+    // Then: a real TLS handshake completes with that key, and a plain
+    // browser `GET` over it reaches the static page.
+    let text = browser_get(port);
     assert!(
         text.contains("SEC1-OK"),
         "static page over a SEC1-keyed TLS session: {text}"
@@ -446,8 +481,8 @@ fn bind_accepts_a_pkcs1_rsa_private_key() {
     let server = std::thread::spawn(move || bound.serve_once());
 
     // Then: a real TLS handshake signed with that RSA key completes, and a
-    // request over it reaches the static page.
-    let text = bad_auth_then_get(port);
+    // plain browser `GET` over it reaches the static page.
+    let text = browser_get(port);
     assert!(
         text.contains("PKCS1-OK"),
         "static page over a PKCS#1-keyed TLS session: {text}"

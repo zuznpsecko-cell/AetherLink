@@ -23,6 +23,9 @@ use std::time::Duration;
 use aetherlink_server::accept::Path;
 use aetherlink_server::static_site::{Site, SiteSettings};
 
+/// Test PSK: the handshake must fail, the bytes it read are the request head.
+const PSK: &[u8] = b"static-site-test-psk-32-bytes-ok!!";
+
 /// The site as deployed, straight from the repository.
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback")
@@ -113,16 +116,21 @@ fn serve_in_background(served: usize) -> (u16, std::thread::JoinHandle<Vec<Path>
                     continue;
                 }
             };
-            // The AUTH gate eats the first byte before it fails; hand it on.
-            let mut preface = [0u8; 1];
-            let preface = match stream.read_exact(&mut preface) {
-                Ok(()) => Some(preface[0]),
-                Err(_) => {
-                    paths.push(Path::Closed);
-                    continue;
-                }
-            };
-            site.serve(&mut stream, preface);
+            // Exactly what `accept::serve_connection` does: the real AUTH
+            // handshake (which fails for a browser) reports the bytes it read,
+            // and those bytes are the head of the request.
+            let mut consumed: Vec<u8> = Vec::new();
+            let _ = aetherlink_core::session::handshake_server_with_preface(
+                &mut stream,
+                PSK,
+                &aetherlink_crypto::auth::NonceCache::new(),
+                &mut consumed,
+            );
+            if consumed.is_empty() {
+                paths.push(Path::Closed);
+                continue;
+            }
+            site.serve(&mut stream, &consumed);
             stream.conn.send_close_notify();
             paths.push(Path::Static);
         }

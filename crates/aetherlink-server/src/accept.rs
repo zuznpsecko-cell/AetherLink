@@ -966,9 +966,9 @@ fn is_unroutable_target(host: &str) -> bool {
 fn serve_static(
     stream: &mut tls::ServerTlsStream,
     site: &crate::static_site::Site,
-    preface: Option<u8>,
+    consumed: &[u8],
 ) {
-    site.serve(stream, preface);
+    site.serve(stream, consumed);
     close_quietly(stream);
 }
 
@@ -1097,6 +1097,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
     // slowloris shape as the TLS one: a peer can complete TLS and then send
     // nothing. `accept_tls` cleared the handshake timeouts, so arm one here
     // and clear it again before the tunnel loop takes the socket.
+    let mut consumed: Vec<u8> = Vec::new();
     let auth = {
         let _ = stream
             .get_ref()
@@ -1104,16 +1105,19 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream
             .get_ref()
             .set_write_timeout(Some(tls::DEFAULT_HANDSHAKE_TIMEOUT));
-        let outcome = session::handshake_server_tracking_preface(&mut stream, &ctx.psk, &ctx.cache);
+        // `consumed` is filled as the handshake reads, so it still holds the
+        // bytes on failure — a browser's `GET` starts with the preface byte.
+        let outcome = session::handshake_server_with_preface(
+            &mut stream,
+            &ctx.psk,
+            &ctx.cache,
+            &mut consumed,
+        );
         let _ = stream.get_ref().set_read_timeout(None);
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
     };
-    let (preface, auth_result) = match auth {
-        Ok((session, preface)) => (preface, Ok(session)),
-        Err(e) => (None, Err(e)),
-    };
-    let sess = match auth_result {
+    let sess = match auth {
         Ok(s) => {
             debug_log("accept: auth ok, tunnel");
             s
@@ -1137,7 +1141,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             if hostile {
                 return Path::Closed;
             }
-            serve_static(&mut stream, &ctx.site, preface);
+            serve_static(&mut stream, &ctx.site, &consumed);
             return Path::Static;
         }
     };

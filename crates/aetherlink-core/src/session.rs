@@ -118,26 +118,35 @@ pub fn handshake_server(
     psk: &[u8],
     cache: &NonceCache,
 ) -> Result<ServerSession> {
-    handshake_server_tracking_preface(stream, psk, cache).map(|(session, _preface)| session)
+    let mut consumed = Vec::new();
+    handshake_server_with_preface(stream, psk, cache, &mut consumed)
 }
 
-/// `handshake_server`, but also returns the preface byte it read.
+/// `handshake_server`, reporting every connection byte the exchange consumed
+/// into `consumed`.
 ///
-/// The preface is the first byte off the wire, and on an HTTPS connection that
-/// byte is the `G` of `GET` — a browser cannot send anything else first, so
-/// every probe that reaches the G2 fallback loses it here. The static router
-/// puts it back (`ServerCtx` path) so the request it answers is the one the
-/// peer actually sent, not a spliced one.
-pub fn handshake_server_tracking_preface(
+/// The handshake must look at the wire to decide anything — the preface byte
+/// and, for a peer that claims to be a tunnel, a 24-byte frame header and a
+/// 64-byte AUTH body. All of it is ordinary request bytes for a browser: on
+/// HTTPS the first byte is the `G` of `GET`, so a plain `GET` costs one byte
+/// and a tunnel-shaped probe can cost up to 89. `consumed` is filled as the
+/// bytes are read (not only on success), so the G2 fallback can answer the
+/// request the peer actually sent instead of a spliced one.
+///
+/// A pinned `[u8; 1]` here is not enough: it made every browser receive `405`
+/// for `ET / HTTP/1.1` (see DEC-027).
+pub fn handshake_server_with_preface(
     stream: &mut ServerTlsStream,
     psk: &[u8],
     cache: &NonceCache,
-) -> Result<(ServerSession, Option<u8>)> {
+    consumed: &mut Vec<u8>,
+) -> Result<ServerSession> {
+    let mut consumed = UnreadPostProcessor::new(stream, consumed);
     if psk.is_empty() {
         return Err(CoreError::AuthError("empty psk".to_string()));
     }
     let mut version = [0u8; 1];
-    stream.read_exact(&mut version)?;
+    consumed.read_exact(&mut version)?;
     if version[0] != PROTOCOL_VERSION {
         return Err(CoreError::SessionError(format!(
             "bad preface version {}",
@@ -145,7 +154,7 @@ pub fn handshake_server_tracking_preface(
         )));
     }
     let mut hb = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
-    stream.read_exact(&mut hb)?;
+    consumed.read_exact(&mut hb)?;
     let mut hbuf = BytesMut::from(&hb[..]);
     let header = FrameHeader::decode(&mut hbuf)?;
     if header.frame_type != FrameType::Auth {
@@ -161,7 +170,7 @@ pub fn handshake_server_tracking_preface(
         return Err(CoreError::FrameTooLarge { declared, limit: 0 });
     }
     let mut body = vec![0u8; declared];
-    stream.read_exact(&mut body)?;
+    consumed.read_exact(&mut body)?;
     let frame = Frame::deserialize_payload(
         FrameType::Auth,
         &body,
@@ -189,11 +198,33 @@ pub fn handshake_server_tracking_preface(
 
     let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
     keys.swap();
-    Ok((
-        ServerSession {
-            mux: MuxManager::new(),
-            keys,
-        },
-        Some(version[0]),
-    ))
+    Ok(ServerSession {
+        mux: MuxManager::new(),
+        keys,
+    })
+}
+
+/// Record every plaintext byte the handshake reads off the TLS stream.
+///
+/// rustls decrypts whole records, so one `read_exact` of 24 bytes can pull a
+/// full 65-byte record through the socket. For a tunnel peer those extra bytes
+/// are the start of its first frame, which `tunnel_loop` reads next — they are
+/// therefore handed back as a `Channel` so the tunnel sees the byte stream the
+/// client actually sent, not a spliced one. For a browser they are the start of
+/// its `GET`, and the fallback answers from them.
+struct UnreadPostProcessor<'a> {
+    stream: &'a mut ServerTlsStream,
+    seen: &'a mut Vec<u8>,
+}
+
+impl<'a> UnreadPostProcessor<'a> {
+    fn new(stream: &'a mut ServerTlsStream, seen: &'a mut Vec<u8>) -> Self {
+        Self { stream, seen }
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+        self.stream.read_exact(buf)?;
+        self.seen.extend_from_slice(buf);
+        Ok(())
+    }
 }
