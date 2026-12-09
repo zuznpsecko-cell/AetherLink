@@ -598,10 +598,14 @@ fn not_modified(request: &Request, etag: &Option<String>, last_modified: Option<
         let Some(our) = etag.as_deref() else {
             return false;
         };
+        // Clients echo the entity-tag *including* its quotes (`"abc-1"`), and
+        // `If-None-Match` may carry a weak prefix and a list.
+        let our = our.trim().trim_matches('"');
         return condition.trim() == "*"
             || condition
                 .split(',')
-                .any(|candidate| candidate.trim().trim_start_matches("W/") == our);
+                .map(|candidate| candidate.trim().trim_start_matches("W/"))
+                .any(|candidate| candidate.trim_matches('"') == our);
     }
     if let (Some(since), Some(last_modified)) = (
         request

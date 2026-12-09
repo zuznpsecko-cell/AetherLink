@@ -160,7 +160,10 @@ impl Response {
 }
 
 /// Read one response given its headers (parses `Content-Length` itself).
-fn read_response(stream: &mut aetherlink_core::tls::ClientTlsStream) -> Response {
+fn read_response(
+    stream: &mut aetherlink_core::tls::ClientTlsStream,
+    expects_body: bool,
+) -> Response {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -183,8 +186,11 @@ fn read_response(stream: &mut aetherlink_core::tls::ClientTlsStream) -> Response
                 .then(|| value.trim().parse().ok())?
         })
         .unwrap_or(0);
+    // A bodiless status carries no bytes even though it may advertise a
+    // length (`HEAD` is handled by the caller, which knows the method).
+    let bodiless = head.starts_with("HTTP/1.1 304") || head.starts_with("HTTP/1.1 204");
     let mut body = vec![0u8; len];
-    if len > 0 {
+    if len > 0 && !bodiless && expects_body {
         stream.read_exact(&mut body).expect("read body");
     }
     Response { head, body }
@@ -193,7 +199,9 @@ fn read_response(stream: &mut aetherlink_core::tls::ClientTlsStream) -> Response
 fn http_request(stream: &mut aetherlink_core::tls::ClientTlsStream, request: &str) -> Response {
     stream.write_all(request.as_bytes()).expect("write request");
     stream.flush().expect("flush request");
-    read_response(stream)
+    // `HEAD` answers with the headers a `GET` would send and no body at all.
+    let expects_body = !request.starts_with("HEAD ");
+    read_response(stream, expects_body)
 }
 
 /// One request that asks the server to close: `serve_once` serves exactly one
