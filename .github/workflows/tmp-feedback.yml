@@ -1,0 +1,30 @@
+name: tmp-feedback
+
+# TEMPORARY: surfaces the failure output of the static-site HTTP tests.
+on:
+  push:
+    branches:
+      - arena/1f5f93f4-aetherlink
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: static_site_http
+        run: |
+          set +e
+          cargo test --locked -p aetherlink-server --test static_site_http -- --test-threads=1 \
+            > /tmp/t.txt 2>&1
+          python3 - <<'PY'
+          import urllib.parse
+          lines = open("/tmp/t.txt", encoding="utf-8", errors="replace").read().splitlines()
+          keep = [l for l in lines if l.startswith(("test ", "---- ", "failures", "test result"))
+                  or "panicked" in l or "left:" in l or "right:" in l or "got:" in l
+                  or "assert" in l or "Error" in l]
+          text = "\n".join(keep) if keep else "(nothing)"
+          for i in range(0, min(len(text), 72000), 9000):
+              print("::error::t%0A" + urllib.parse.quote(text[i:i + 9000]))
+          PY
