@@ -1567,9 +1567,10 @@ fn parse_http_date(text: &str) -> Option<u64> {
         return None;
     }
     let day: u64 = parts.next()?.parse().ok()?;
+    let month_name = parts.next()?;
     let month = MONTHS
         .iter()
-        .position(|name| *name == parts.next()?)
+        .position(|name| *name == month_name)
         .map(|index| index as u64 + 1)?;
     let year: i64 = parts.next()?.parse().ok()?;
     let mut clock = parts.next()?.split(':');

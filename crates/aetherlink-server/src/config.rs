@@ -26,6 +26,11 @@ pub struct ServerConfig {
     /// vhost. Set it when the decoy must not follow the `Host` a prober
     /// chooses.
     pub canonical_host: Option<String>,
+    /// Whether the fallback's pages get a `<link rel="canonical">` added.
+    ///
+    /// **Off by default**: the files in `deploy/linux/fallback/` already carry
+    /// their own canonical links, and the server must not add a second one.
+    pub canonical_links: bool,
     /// DNS upstreams, primary first.
     pub dns_upstream: Vec<String>,
     /// Max concurrent streams per connection.
