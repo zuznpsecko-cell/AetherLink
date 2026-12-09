@@ -1426,17 +1426,30 @@ visible from the outside in three independent ways:
 - Deploy installs the whole `deploy/linux/fallback/` tree and refreshes it on
   every run: an outdated decoy page is exactly what a prober notices.
 
-### Amendment (2026-12-09): the preface byte the AUTH gate eats
+### Amendment (2026-12-09): the bytes the AUTH gate eats
 
 Implementation note found by the new tests, worth writing down because it is
-easy to reintroduce: `session::handshake_server` reads the first byte of the
-connection (the protocol preface) before it can fail. On an HTTPS connection
-that byte is the `G` of `GET`, so the router received `ET / HTTP/1.1` and
-answered `405 Method Not Allowed` to every browser and crawler.
+easy to reintroduce: `session::handshake_server` must read from the wire before
+it can decide anything, and everything it reads belongs to the peer's request.
 
-`handshake_server_tracking_preface` now reports that byte and
-`accept::serve_connection` passes it to `Site::serve(stream, preface)`, which
-seeds the request buffer with it. Nothing else about AUTH changed: a wrong
-preface still fails the handshake, and hostile/truncated AUTH still closes the
-connection without a page. `server/tests/static_site_http.rs` drives the router
-through the same `preface` contract, so a refactor cannot drop it silently.
+* A browser sends `GET`. The gate reads one byte looking for the preface, so
+  the router used to receive `ET / HTTP/1.1` and answered `405` to every
+  browser and crawler.
+* A peer whose request happens to look like an AUTH frame makes the gate read
+  the 24-byte header and the 64-byte body as well — 89 bytes that are the head
+  of *its* request.
+
+`handshake_server_with_preface(stream, psk, cache, &mut consumed)` reports every
+byte the exchange read into the caller's buffer, filled as it reads, so the
+bytes survive the failure path. `accept::serve_connection` passes them to
+`Site::serve(stream, consumed)`, which seeds the request buffer with them.
+
+Nothing about AUTH changed: the handshake reads the same bytes in the same
+order, proposes the same keys, and a wrong preface/token still fails. A
+hostile or truncated AUTH still closes the connection without a page. The
+pre-existing `handshake_server()` keeps its signature (tunnel call sites
+untouched) and simply discards the buffer, so a tunnel peer's first frame,
+which rustls keeps in its own read buffer, is read by `tunnel_loop` exactly as
+before. `server/tests/{static_site_http,bind_serve,accept_loop}.rs` drive the
+plain browser shape (TLS + `GET`, no AUTH) and the AUTH-shaped probe, so a
+refactor cannot drop the replay silently.
