@@ -33,7 +33,7 @@ _Last Updated: 2026-12-04 (Linux desktop client: TUN full tunnel + rollback, WiF
 | **Phase A: Session handshake** | ✅ Done | PREFACE+AUTH → keys → mux DATA both ways (4) |
 | **Phase 6: Server Core** | ✅ Done | Fallback/AUTH/relay/dial/resolve + accept-loop + bind/serve; resilience (DEC-015), egress policy (DEC-021), accept loop survives `accept()` errors (DEC-024) |
 | **Phase 7: Netstack** | ✅ Done | Snapshot/rollback + IP pump + socket pump + wintun + TunPackets/DataPump + pump threads; Windows: transport attached, live traffic through the tunnel proven. **Linux TUN via `AndroidTun` reuse** (`/dev/net/tun`, `aether0`), rollback incl. resolv sidecar; Linux client also shares the tunnel over a WiFi hotspot (nmcli + NAT) |
-| **Phase T: TLS fidelity** | ⏳ Next | DEC-012 accepted; golden profile + fallback-shape tests pending (see PLAN_FINAL_TDD.md) |
+| **Phase T: TLS fidelity** | 🔄 In progress | DEC-012 accepted. Fallback shape done (DEC-027): the G2 origin answers like a generic static host and `server/tests/static_site_http.rs` pins statuses/headers/close semantics against the shipped site. Golden TLS profile (T1/T2) still open (PLAN_FINAL_TDD.md) |
 | **Phase 8: Full Tunnel + Routing** | ✅ Done | Ruleset/DNS-policy/cleanup + full `up` over fake platform (8+11) |
 | **Phase 9: FFI API** | ✅ Done | C ABI + JNI (13 functions); panic-safe exports, `Busy` slots + deferred `free`, `aether_server_is_running` (DEC-019, DEC-024) |
 | **Phase 10: Client Integration** | ✅ Done | Typed config, lifecycle, status JSON |
@@ -208,7 +208,7 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 | 7 | Linux TUN full tunnel + rollback | ✅ (`TunInterface::open` Linux + restore/rollback in CI; live run pending user verification) |
 | 8 | .NET hosts self-contained win/linux | ✅ (both build 0/0) |
 | 9 | Android+TV split default bypass (only checked apps tunnel) | 🔄 (core + host: empty allow list; device check pending) |
-| 10 | G2 static fallback | ✅ (decision + accept-loop tested) |
+| 10 | G2 static fallback | ✅ Multi-page site behind a real HTTP/1.1 origin (DEC-027): router + MIME + 404/403/405/431 + `HEAD` + `ETag`/`Last-Modified`/304 + keep-alive; traversal/symlink escape closed; AUTH-consumed preface byte restored; content gates in `scripts/check_static_site.py` |
 | 11 | force_cleanup restores network+DNS | 🔄 (idempotent core green; live pending privs) |
 | 12 | DEPLOY_LINUX/WINDOWS (personal, from scratch) | ✅ (install/uninstall + checks green) |
 

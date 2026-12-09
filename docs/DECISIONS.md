@@ -1419,8 +1419,24 @@ visible from the outside in three independent ways:
   its failure modes are "a file is missing" (404) or "the peer is hostile"
   (close) — both already bounded by the connection cap (`DEC-015`).
 - Tests: `server/tests/static_site_http.rs` drives the shipped site over TLS
-  (pages, assets, 404, `HEAD`, `405`, `304`, keep-alive, traversal);
+  (pages, assets, 404, `HEAD`, `405`, `304`, keep-alive, traversal; see the
+  2026-12-09 amendment below for the preface byte);
   `scripts/check_static_site.py` checks content invariants (dead links,
   sitemap ↔ pages, duplicate titles, banned words) without a Rust build.
 - Deploy installs the whole `deploy/linux/fallback/` tree and refreshes it on
   every run: an outdated decoy page is exactly what a prober notices.
+
+### Amendment (2026-12-09): the preface byte the AUTH gate eats
+
+Implementation note found by the new tests, worth writing down because it is
+easy to reintroduce: `session::handshake_server` reads the first byte of the
+connection (the protocol preface) before it can fail. On an HTTPS connection
+that byte is the `G` of `GET`, so the router received `ET / HTTP/1.1` and
+answered `405 Method Not Allowed` to every browser and crawler.
+
+`handshake_server_tracking_preface` now reports that byte and
+`accept::serve_connection` passes it to `Site::serve(stream, preface)`, which
+seeds the request buffer with it. Nothing else about AUTH changed: a wrong
+preface still fails the handshake, and hostile/truncated AUTH still closes the
+connection without a page. `server/tests/static_site_http.rs` drives the router
+through the same `preface` contract, so a refactor cannot drop it silently.

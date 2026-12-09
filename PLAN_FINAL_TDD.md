@@ -285,10 +285,14 @@ unsolicited connection attempts, with zero per-host TLS code.
 - [ ] T2. Green: `core/tls.rs` — one profile constructor used by client
       and server paths; resumption policy unified; SNI strictly from
       config (never derived from internals).
-- [ ] T3. Red: `server/tests/fallback_shape.rs` — unauthenticated probes
+- [x] T3. Red: `server/tests/fallback_shape.rs` — unauthenticated probes
       (bad AUTH, plaintext, wrong SNI) receive byte-comparable generic
       static answers: statuses, headers, close semantics versus a reference
       static server; no tunnel markers in body, headers, or timing class.
+      Landed as `crates/aetherlink-server/tests/static_site_http.rs` (the
+      shipped site over TLS) plus `bind_serve.rs`/`accept_loop.rs` probes;
+      the shape itself is DEC-027. Golden-profile comparisons (T1/T2) and
+      timing still open.
 - [ ] T4. Green: `server/accept.rs` + `fallback.rs` — shape fixes per red;
       error paths (TLS alert vs close, AUTH reject vs static) unified.
 - [ ] T5. Gates + `STATUS.md`: fidelity phase DONE; `check_thin_hosts.ps1`
