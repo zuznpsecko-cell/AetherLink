@@ -1104,8 +1104,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream
             .get_ref()
             .set_write_timeout(Some(tls::DEFAULT_HANDSHAKE_TIMEOUT));
-        let outcome =
-            session::handshake_server_tracking_preface(&mut stream, &ctx.psk, &ctx.cache);
+        let outcome = session::handshake_server_tracking_preface(&mut stream, &ctx.psk, &ctx.cache);
         let _ = stream.get_ref().set_read_timeout(None);
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
