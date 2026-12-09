@@ -35,7 +35,10 @@ struct HotspotState {
 
 /// Sidecar next to the recovery state file.
 fn sidecar_path(state_path: &Path) -> PathBuf {
-    state_path.with_extension("hotspot.json")
+    // Replace the file name, not the extension: `with_extension` would turn
+    // `state.json` into `state.hotspot.json`, while the sidecar is a sibling
+    // with its own name (`hotspot.json`).
+    state_path.with_file_name("hotspot.json")
 }
 
 /// Prepared `iptables` argv templates with `-A` as the action slot.

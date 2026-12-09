@@ -42,9 +42,11 @@ fn parse_ip_route_json(out: &str) -> Result<Vec<IpRouteRow>> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string();
-        let gateway = entry
-            .get("gateway")
-            .and_then(serde_json::Value::as_str)
+        // `ip -j route` names the next hop `gateway`; the textual form and
+        // some iproute2 builds use `via`. Accept both.
+        let gateway = ["gateway", "via"]
+            .iter()
+            .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
             .map(ToString::to_string);
         let dev = entry
             .get("dev")
@@ -203,7 +205,9 @@ pub fn reset_dns_dhcp(state_path: &Path) -> Result<()> {
 
 /// Sidecar next to the recovery state file: the pre-force resolv backup.
 fn resolv_sidecar(state_path: &Path) -> PathBuf {
-    state_path.with_extension("resolv.bak")
+    // A sibling with its own name: `with_extension` would produce
+    // `state.resolv.bak` and leave `state.json` behind in the name.
+    state_path.with_file_name("resolv.bak")
 }
 
 /// Saved resolv.conf shape: original bytes + symlink target when it was one.
