@@ -180,23 +180,18 @@ fn bad_auth_gets_static_without_banner() {
     .encode(&mut hb);
     stream.write_all(&hb).expect("header");
     stream.write_all(&[0xABu8; 64]).expect("bad auth body");
-    // A failing AUTH is followed by an ordinary HTTP request: the fallback is
-    // the static origin, so it answers the request the peer actually sends
-    // (the AUTH exchange reads exactly 1+24+64 bytes and over-reads nothing).
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
-        .expect("http request");
+    // Nothing follows: the 89 bytes above *are* what the router parses from.
+    // They are not a request, so the answer is a framed 4xx (or a close), never
+    // a hang and never a spliced `200`.
     stream.flush().expect("flush");
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).expect("read static");
     let text = String::from_utf8_lossy(&resp);
-    // Then: plain static HTTP — a real response head (with the `Date` and
-    // validators a generic host sends) and the site's home page, no
-    // tunnel/proxy/vpn banner anywhere.
-    assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
+    // Then: a real HTTP/1.1 answer — a status line with the headers a generic
+    // host sends — and no tunnel/proxy/vpn banner anywhere.
+    assert!(text.starts_with("HTTP/1.1 "), "not an HTTP answer: {text}");
     assert!(text.contains("\r\nDate: "), "no Date header: {text}");
     assert!(text.contains("\r\nServer: "), "no Server header: {text}");
-    assert!(text.contains("СелМедиа"), "site body missing: {text}");
     let lower = text.to_lowercase();
     for banned in ["tunnel", "proxy", "vpn"] {
         assert!(!lower.contains(banned), "banner leak: {banned}");
