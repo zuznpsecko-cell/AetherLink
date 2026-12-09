@@ -69,6 +69,12 @@ jobs:
       - name: Server config installer regression tests
         run: bash deploy/linux/tests/install-server-config.sh
 
+      - name: Deploy scripts ship the fallback site
+        # install*.sh / update*.sh must copy the whole deploy/linux/fallback
+        # directory into the served root; copying only index.html, or nothing,
+        # leaves the decoy stale (DEC-027).
+        run: bash deploy/linux/tests/fallback-shipping.sh
+
       - name: Fallback site content checks (no build needed)
         # Links, sitemap ↔ pages, duplicate titles, assets, and the G2 rule
         # that no page mentions the tunnel (DEC-027). Seconds, and it fails
