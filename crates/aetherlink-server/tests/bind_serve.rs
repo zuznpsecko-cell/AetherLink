@@ -374,6 +374,9 @@ fn auth_shaped_probe_then_get(port: u16) -> String {
     .encode(&mut hb);
     stream.write_all(&hb).expect("header");
     stream.write_all(&[0xABu8; 64]).expect("bad auth body");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
+        .expect("http request");
     stream.flush().expect("flush");
     let mut resp = Vec::new();
     let _ = stream.read_to_end(&mut resp);
@@ -393,14 +396,9 @@ fn an_auth_shaped_probe_is_answered_from_its_own_bytes() {
     });
     let text = auth_shaped_probe_then_get(port);
     server.join().expect("server thread");
-    // Whatever the answer, it is a well-formed HTTP/1.1 status line: the
-    // router parsed from the first consumed byte, not from a spliced one.
-    if !text.is_empty() {
-        assert!(
-            text.starts_with("HTTP/1.1 4") || text.starts_with("HTTP/1.1 200"),
-            "unexpected answer: {text}"
-        );
-    }
+    // The router parsed from the first consumed byte, so the head is
+    // `garbage + GET`: a client error, answered rather than hung.
+    assert!(text.starts_with("HTTP/1.1 4"), "unexpected answer: {text}");
 }
 
 #[test]
