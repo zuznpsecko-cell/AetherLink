@@ -123,7 +123,7 @@ fn serve_in_background(served: usize) -> (u16, std::thread::JoinHandle<Vec<Path>
                 }
             };
             site.serve(&mut stream, preface);
-            let _ = stream.conn.send_close_notify();
+            stream.conn.send_close_notify();
             paths.push(Path::Static);
         }
         paths
