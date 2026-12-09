@@ -13,6 +13,7 @@ pub mod egress;
 pub mod fallback;
 pub mod pool;
 pub mod relay;
+pub mod static_site;
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
@@ -87,17 +88,24 @@ impl Server {
         // SEC1 (`BEGIN EC PRIVATE KEY`) bodies are not PKCS#8, and labelling
         // them so made rustls reject valid keys at startup.
         let tls_cfg = Arc::new(tls::server_config_with_key(chain, key).map_err(ServerError::Core)?);
-        let mut index = std::path::PathBuf::from(&self.config.local_static_root);
-        index.push("index.html");
-        let static_body = std::fs::read(&index)
-            .map_err(|e| ServerError::ConfigError(format!("read static root: {e}")))?;
+        // The whole fallback site is loaded once, before any socket serves:
+        // a missing `index.html` is still a startup error (fail fast), while
+        // every other page is resolved per request inside the root.
+        let site = static_site::Site::load(
+            &self.config.local_static_root,
+            static_site::SiteSettings {
+                canonical_host: self.config.canonical_host.clone(),
+                canonical_links: self.config.canonical_links,
+            },
+        )
+        .map_err(|e| ServerError::ConfigError(format!("read static root: {e}")))?;
         Ok(ServerListener {
             listener,
             ctx: accept::ServerCtx {
                 tls: tls_cfg,
                 psk: self.config.psk.as_bytes().to_vec(),
                 cache: NonceCache::new(),
-                static_body,
+                site: Arc::new(site),
                 dns_upstream: {
                     let mut list = self.config.dns_upstream.clone();
                     if list.is_empty() {

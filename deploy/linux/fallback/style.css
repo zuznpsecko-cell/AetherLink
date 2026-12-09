@@ -1,0 +1,63 @@
+/* СелМедиа — оформление сайта.
+   Один файл на весь сайт: страницы тонкие, кэш общий, сторонних запросов нет. */
+:root{--bg:#0d0f14;--card:#161a23;--line:#262c3a;--txt:#e8eaf0;--mut:#9aa3b5;--acc:#e0a458}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--txt);font:16px/1.6 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-text-size-adjust:100%}
+img,svg{max-width:100%}
+a{color:var(--acc)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.wrap{max-width:960px;margin:0 auto;padding:0 20px}
+.skip{position:absolute;left:-9999px;top:0;background:var(--acc);color:#141414;padding:8px 14px;border-radius:0 0 8px 0}
+.skip:focus{left:0;z-index:10}
+header{border-bottom:1px solid var(--line);padding:18px 0}
+header .wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--txt)}
+.logo{width:34px;height:34px;flex:none}
+.brand-name{font-weight:700;font-size:18px;letter-spacing:.5px}
+.brand-name small{display:block;font-weight:400;font-size:12px;color:var(--mut);letter-spacing:2px}
+nav{margin-left:auto;display:flex;gap:18px;font-size:14px;flex-wrap:wrap}
+nav a{color:var(--mut);text-decoration:none}
+nav a:hover,nav a[aria-current="page"]{color:var(--txt)}
+nav a[aria-current="page"]{border-bottom:2px solid var(--acc);padding-bottom:2px}
+.hero{padding:64px 0 48px}
+.hero h1{font-size:clamp(28px,5vw,44px);line-height:1.2;margin-bottom:14px}
+.hero h1 span{color:var(--acc)}
+.hero p{color:var(--mut);max-width:640px;margin-bottom:26px}
+.btn{display:inline-block;background:var(--acc);color:#141414;font-weight:600;padding:12px 26px;border-radius:8px;text-decoration:none}
+.btn:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;color:var(--txt);border:1px solid var(--line)}
+section{padding:36px 0}
+h2{font-size:22px;margin-bottom:18px}
+h3{font-size:16px;margin-bottom:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;color:var(--txt);text-decoration:none;transition:border-color .15s}
+a.card:hover{border-color:var(--acc)}
+.card svg{width:28px;height:28px;stroke:var(--acc);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;margin-bottom:10px}
+.card p{font-size:14px;color:var(--mut)}
+.card .tag{display:inline-block;font-size:12px;color:var(--acc);letter-spacing:1px;text-transform:uppercase;margin-bottom:8px}
+.steps{list-style:none;counter-reset:s}
+.steps li{counter-increment:s;display:flex;gap:14px;padding:12px 0;border-bottom:1px solid var(--line);font-size:15px}
+.steps li::before{content:counter(s,decimal-leading-zero);color:var(--acc);font-weight:700}
+.steps p{color:var(--mut);font-size:14px}
+.about p,.prose p,.prose li{color:var(--mut);margin-bottom:12px}
+.prose{max-width:720px}
+.prose h2{margin-top:28px}
+.prose ul,.prose ol{padding-left:22px}
+.prose li{color:var(--mut)}
+.crumb{font-size:13px;color:var(--mut);padding-top:22px}
+.crumb a{color:var(--mut)}
+.price{display:grid;gap:10px;margin:18px 0}
+.price div{display:flex;justify-content:space-between;gap:16px;border-bottom:1px dashed var(--line);padding:8px 0;font-size:15px}
+.price span{color:var(--mut)}
+.faq details{border-bottom:1px solid var(--line);padding:12px 0}
+.faq summary{cursor:pointer;font-weight:600}
+.faq p{color:var(--mut);margin-top:8px;font-size:15px}
+.cta{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.cta p{color:var(--mut);flex:1 1 260px}
+footer{border-top:1px solid var(--line);padding:24px 0 38px;color:var(--mut);font-size:14px}
+footer .wrap{display:flex;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.foot-links{display:flex;gap:14px;flex-wrap:wrap}
+footer a{color:var(--txt);text-decoration:none}
+footer a:hover{color:var(--acc)}
+@media(max-width:600px){nav{display:none}.hero{padding:44px 0 32px}}

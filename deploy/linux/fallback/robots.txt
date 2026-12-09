@@ -1,0 +1,12 @@
+# СелМедиа — студия видеопродакшна
+# Индексируется всё, кроме служебных разделов и страниц ошибок.
+User-agent: *
+Allow: /
+Disallow: /404
+
+User-agent: Yandex
+Allow: /
+Disallow: /404
+Clean-param: utm_source&utm_medium&utm_campaign&utm_term&utm_content&yclid&gclid
+
+Sitemap: https://selmedia.ru/sitemap.xml

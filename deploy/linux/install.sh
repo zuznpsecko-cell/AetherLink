@@ -23,6 +23,12 @@ install -d "$PREFIX/server" "$PREFIX/client" "$STATE_DIR"
 cp -a "$ROOT/dist/ubuntu-server/." "$PREFIX/server/"
 cp -a "$ROOT/dist/ubuntu-client/." "$PREFIX/client/"
 chmod 0755 "$PREFIX/server/AetherLink.Server" "$PREFIX/client/AetherLink.Client"
+# G2 fallback site (multi-page decoy). Always refreshed: it is content, not
+# state, and an outdated page is what a prober notices. Anything else the
+# operator keeps in local_static_root (extra pages, images) is left alone.
+install -d "$PREFIX/server/fallback"
+cp -a "$ROOT/deploy/linux/fallback/." "$PREFIX/server/fallback/"
+chmod -R a+rX "$PREFIX/server/fallback"
 for cfg in client.example.yaml server.example.yaml; do
   [ -f "$PREFIX/$cfg" ] || cp -f "$ROOT/configs/$cfg" "$PREFIX/$cfg"
 done

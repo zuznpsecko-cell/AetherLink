@@ -76,8 +76,13 @@ fn ffi_server_start_stop_lifecycle() {
 
 #[test]
 fn ffi_server_start_requires_listenable_tls() {
-    // Given: config without TLS identity files
-    let cfg = c(r#"{"listen":"127.0.0.1:0","psk":"ffi-test-psk-0123","local_static_root":"."}"#);
+    // Given: config without TLS identity files (and with a real static root:
+    // the site is loaded before TLS, so a missing index.html would fail the
+    // start for an unrelated reason and hide the TLS check).
+    let (_, _, root) = temp_server_files();
+    let cfg = c(&format!(
+        r#"{{"listen":"127.0.0.1:0","psk":"ffi-test-psk-0123","local_static_root":"{root}"}}"#
+    ));
     // When: starting → Then: no handle (bind fails fast, nothing half-started).
     assert_eq!(unsafe { aether_server_start(cfg.as_ptr()) }, 0);
 }

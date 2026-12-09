@@ -22,7 +22,19 @@ use aetherlink_server::accept::{serve_connection, Path, ServerCtx};
 mod wire_help;
 
 const PSK: &[u8] = b"phase-b-test-psk-32-bytes-long!!!!";
-const STATIC_BODY: &[u8] = b"<html><body>parking</body></html>";
+
+/// The fallback site every `ServerCtx` in this file shares: the real fixture
+/// pages from `deploy/linux/fallback/` (a tiny parking page would hide
+/// routing bugs), loaded once per process.
+fn test_site() -> aetherlink_server::static_site::Site {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../deploy/linux/fallback");
+    aetherlink_server::static_site::Site::load(
+        dir,
+        aetherlink_server::static_site::SiteSettings::default(),
+    )
+    .expect("fixture site")
+}
 
 fn ctx() -> ServerCtx {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
@@ -35,7 +47,7 @@ fn ctx() -> ServerCtx {
         tls: tls_cfg,
         psk: PSK.to_vec(),
         cache: NonceCache::new(),
-        static_body: STATIC_BODY.to_vec(),
+        site: std::sync::Arc::new(test_site()),
         dns_upstream: vec!["1.1.1.1:53".to_string()],
         blocklist: aetherlink_server::blocklist::Blocklist::default(),
         // Tests relay to 127.0.0.1 on purpose; the policy itself is
@@ -173,9 +185,13 @@ fn bad_auth_gets_static_without_banner() {
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).expect("read static");
     let text = String::from_utf8_lossy(&resp);
-    // Then: plain static HTTP, no tunnel/proxy/vpn banner.
+    // Then: plain static HTTP — a real response head (with the `Date` and
+    // validators a generic host sends) and the site's home page, no
+    // tunnel/proxy/vpn banner anywhere.
     assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
-    assert!(text.contains("parking"));
+    assert!(text.contains("\r\nDate: "), "no Date header: {text}");
+    assert!(text.contains("\r\nServer: "), "no Server header: {text}");
+    assert!(text.contains("СелМедиа"), "site body missing: {text}");
     let lower = text.to_lowercase();
     for banned in ["tunnel", "proxy", "vpn"] {
         assert!(!lower.contains(banned), "banner leak: {banned}");
@@ -206,7 +222,7 @@ fn plaintext_probe_is_closed() {
     raw.read_to_end(&mut buf).expect("read");
     let text = String::from_utf8_lossy(&buf);
     assert!(!text.contains("200 OK"), "nothing served, got: {text}");
-    assert!(!text.contains("parking"), "nothing served, got: {text}");
+    assert!(!text.contains("СелМедиа"), "nothing served, got: {text}");
     server.join().expect("server thread");
 }
 

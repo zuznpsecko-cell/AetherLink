@@ -141,6 +141,8 @@ Hosts (.NET, Kotlin) talk to `aetherlink_core` through a C ABI
 - **TLS fingerprint is rustls defaults.** Phase T (golden TLS profile,
   fallback-shape tests, DEC-012) is not done. ALPN: the client offers
   `h2,http/1.1`, the server only `http/1.1` (DEC-007 amendment).
+- **The fallback is HTTP/1.1 only** (no `h2`, no gzip): a small static origin
+  with real statuses, validators and keep-alive (DEC-027, `docs/FALLBACK_SITE.md`).
 
 - **IPv4 only.** IPv6 targets are parsed but dropped: dial targets are built as
   `"{addr}:{port}"`, which is not a valid IPv6 literal. On Windows the client
@@ -187,7 +189,9 @@ Kotlin L1 suite and uploads the debug APK. Not covered by CI: anything live
 
 Locally: `cargo fmt --all`, `cargo clippy --workspace --all-targets`,
 `scripts/check_thin_hosts.ps1`, `scripts/check_gui_endpoints.ps1`,
-`scripts/check_quickstart.ps1`, `scripts/check_android_build.ps1`.
+`scripts/check_quickstart.ps1`, `scripts/check_android_build.ps1`,
+`python3 scripts/check_static_site.py` (fallback-site content: links, sitemap,
+duplicate titles, no tunnel markers).
 
 ## Docs
 
@@ -195,8 +199,9 @@ Locally: `cargo fmt --all`, `cargo clippy --workspace --all-targets`,
 |----------|------------|
 | `docs/STATUS.md` | Current state by phase, test counts, next steps |
 | `docs/LIVE_ISSUES.md` | Live-run journal: open and closed problems with evidence |
-| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-024 |
+| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-027 |
 | `docs/DEPLOY_UBUNTU.md` | Server on Ubuntu: certificate, systemd, troubleshooting |
+| `docs/FALLBACK_SITE.md` | The G2 fallback site: pages, routing, indexing checklist |
 | `docs/WINDOWS_GUI.md` | Windows GUI: usage, endpoint profiles, TDD log |
 | `docs/ANDROID.md` | Android: build, current limitations, TDD log |
 | `docs/LIVE_W4.md` | Live Windows runbook (W4) and its results |

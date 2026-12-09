@@ -148,3 +148,49 @@ fn malformed_egress_cidr_is_a_config_error() {
     // Then: hard error, never a silently ignored rule.
     assert!(aetherlink_server::config::ServerConfig::parse(&doc).is_err());
 }
+
+/// The fallback site's optional knobs (DEC-027): defaults must be inert, and
+/// explicit values must parse, so an operator can pin the canonical host
+/// without touching pages on disk.
+#[test]
+fn site_settings_parse_and_default_off() {
+    // Given: a config without site keys
+    let doc: serde_json::Value = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+        }
+    });
+    // When: parsed -> Then: nothing is added to the pages (the shipped pages
+    // carry their own canonical links).
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    assert!(cfg.canonical_host.is_none());
+    assert!(!cfg.canonical_links);
+
+    // And: explicit values come through verbatim.
+    let doc: serde_json::Value = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+            "canonical_host": "site.example.com",
+            "canonical_links": true,
+        }
+    });
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    assert_eq!(cfg.canonical_host.as_deref(), Some("site.example.com"));
+    assert!(cfg.canonical_links);
+
+    // And: an empty host is ignored rather than echoed into every page.
+    let doc: serde_json::Value = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+            "canonical_host": "   ",
+        }
+    });
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    assert!(cfg.canonical_host.is_none());
+}

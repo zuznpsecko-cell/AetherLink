@@ -1,0 +1,16 @@
+{
+  "name": "СелМедиа — видеопродакшн",
+  "short_name": "СелМедиа",
+  "description": "Монтаж и постпродакшн полного цикла: монтаж, цветокоррекция, моушн-дизайн, звук.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d0f14",
+  "theme_color": "#0d0f14",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
