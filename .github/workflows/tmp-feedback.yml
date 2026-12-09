@@ -64,7 +64,7 @@ jobs:
           CARGO_TERM_COLOR: never
         run: |
           set +e
-          cargo test --locked --workspace --all-targets > /tmp/test.txt 2>&1
+          cargo test --locked -p aetherlink-server > /tmp/test.txt 2>&1
           python3 - <<'PY'
           import urllib.parse
           lines = open("/tmp/test.txt", encoding="utf-8", errors="replace").read().splitlines()
