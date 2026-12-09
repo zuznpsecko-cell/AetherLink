@@ -484,13 +484,24 @@ impl Site {
         if rendered.canonical.is_none() {
             rendered.canonical = self.canonical_host(request);
         }
+        // With canonical links on, the body embeds the host, so the validator
+        // has to as well; without them the body is host-independent.
+        let etag = if self.settings.canonical_links {
+            format!(
+                "{}-{:x}",
+                self.error_etag(status),
+                hash64(rendered.canonical.as_deref().unwrap_or_default())
+            )
+        } else {
+            self.error_etag(status)
+        };
         Response::new(
             status,
             reason,
             Payload::Bytes(self.error_body(status, reason, &rendered)),
             "text/html; charset=utf-8",
         )
-        .with_etag(self.error_etag(status))
+        .with_etag(etag)
         .with_robots("noindex")
     }
 
@@ -543,25 +554,32 @@ impl Site {
 
     fn home_page(&self, canonical: Option<&str>) -> Vec<u8> {
         // The file's own metadata goes back exactly as it was, so the home
-        // page is the file plus (optionally) one canonical link.
-        let mut block = String::with_capacity(self.home_original.len() + 96);
-        block.push_str(&String::from_utf8_lossy(&self.home_original));
+        // page is the file plus (optionally) one canonical link. Kept as bytes:
+        // a lossy UTF-8 round trip would quietly rewrite the file.
+        let mut extra = Vec::new();
         if self.settings.canonical_links {
             if let Some(canonical) = canonical {
+                let mut link = String::with_capacity(64);
                 let _ = write!(
-                    block,
+                    link,
                     r#"<link rel="canonical" href="https://{}/">"#,
                     escape_html(canonical)
                 );
+                extra.extend_from_slice(link.as_bytes());
             }
         }
-        self.inject(&block)
+        self.inject_bytes(&self.home_original, &extra)
     }
 
     fn inject(&self, block: &str) -> Vec<u8> {
-        let mut body = Vec::with_capacity(self.template.len() + block.len());
+        self.inject_bytes(block.as_bytes(), &[])
+    }
+
+    fn inject_bytes(&self, block: &[u8], extra: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(self.template.len() + block.len() + extra.len());
         body.extend_from_slice(&self.template[..self.head_split]);
-        body.extend_from_slice(block.as_bytes());
+        body.extend_from_slice(block);
+        body.extend_from_slice(extra);
         body.extend_from_slice(&self.template[self.head_split..]);
         body
     }
@@ -1886,6 +1904,45 @@ mod tests {
         let response = site.respond(&request);
         assert_eq!(response.status, 304);
         assert_eq!(response.body_len(), 0);
+    }
+
+    #[test]
+    fn home_page_survives_non_utf8_bytes() {
+        // The "byte-identical to index.html" guarantee must hold for any file,
+        // including one with a stray non-UTF-8 byte (a bad encoding, a BOM-ish
+        // artefact). A lossy round trip used to rewrite it.
+        static CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "aether-bytes-{}-{}",
+            std::process::id(),
+            CTR.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut index = b"<html><head><title>t</title><meta charset=\"utf-8\"></head>".to_vec();
+        index.push(0xFF); // not valid UTF-8
+        index.extend_from_slice(b"<body>x</body></html>");
+        std::fs::write(dir.join("index.html"), &index).expect("index");
+        let site = Site::load(&dir, SiteSettings::default()).expect("site");
+        assert_eq!(site.home_page(Some("example.com")), index);
+    }
+
+    #[test]
+    fn canonical_errors_vary_by_host() {
+        // With canonical links on, the 404 body embeds the host: one shared
+        // ETag would let a cache serve host A's body to host B.
+        let (_dir, site) = site_with_canonical(&[]);
+        let mut one = get("/nope");
+        one.host = Some("a.example".to_string());
+        let mut two = get("/nope");
+        two.host = Some("b.example".to_string());
+        assert_ne!(
+            site.respond(&one).etag,
+            site.respond(&two).etag,
+            "error etag ignores the canonical host"
+        );
+        // Without canonical links the body is host-independent: same etag.
+        let (_dir, plain) = site_with(&[]);
+        assert_eq!(plain.respond(&one).etag, plain.respond(&two).etag);
     }
 
     #[test]
