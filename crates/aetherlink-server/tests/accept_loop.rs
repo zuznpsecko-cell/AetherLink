@@ -27,8 +27,7 @@ const PSK: &[u8] = b"phase-b-test-psk-32-bytes-long!!!!";
 /// pages from `deploy/linux/fallback/` (a tiny parking page would hide
 /// routing bugs), loaded once per process.
 fn test_site() -> aetherlink_server::static_site::Site {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../deploy/linux/fallback");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback");
     aetherlink_server::static_site::Site::load(
         dir,
         aetherlink_server::static_site::SiteSettings::default(),

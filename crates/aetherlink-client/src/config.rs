@@ -266,9 +266,7 @@ fn parse_hotspot(section: Option<&serde_json::Value>) -> Result<HotspotConfig> {
         }
         if !(8..=63).contains(&password.len()) {
             let len = password.len();
-            let msg = format!(
-                "hotspot.password must be 8..=63 characters when enabled, got {len}"
-            );
+            let msg = format!("hotspot.password must be 8..=63 characters when enabled, got {len}");
             return Err(ClientError::ConfigError(msg));
         }
     }

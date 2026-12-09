@@ -419,15 +419,24 @@ fn hotspot_starts_last_and_stops_on_down() {
     lifecycle::up(&mut plat, &hotspot_config()).expect("up");
     // Then: hotspot after DNS, journaled as the last change.
     let log = plat.call_log();
-    let dns = log.iter().position(|c| c.starts_with("apply:force_dns")).expect("dns logged");
-    let hs = log.iter().position(|c| c == "apply:hotspot_up").expect("hotspot logged");
+    let dns = log
+        .iter()
+        .position(|c| c.starts_with("apply:force_dns"))
+        .expect("dns logged");
+    let hs = log
+        .iter()
+        .position(|c| c == "apply:hotspot_up")
+        .expect("hotspot logged");
     assert!(dns < hs, "hotspot must start after DNS");
     let state = aetherlink_netstack::tun::UpState::load(&path).expect("state file");
     assert_eq!(state.applied.last(), Some(&AppliedChange::HotspotUp));
     // When: down → Then: hotspot stops before the restore, state consumed.
     lifecycle::down(&mut plat).expect("down");
     let log = plat.call_log();
-    let hs_down = log.iter().position(|c| c == "apply:hotspot_down").expect("hotspot down");
+    let hs_down = log
+        .iter()
+        .position(|c| c == "apply:hotspot_down")
+        .expect("hotspot down");
     let restore = log.iter().position(|c| c == "restore").expect("restore");
     assert!(hs_down < restore, "hotspot must stop before restore");
     assert!(!path.exists(), "state consumed by down");

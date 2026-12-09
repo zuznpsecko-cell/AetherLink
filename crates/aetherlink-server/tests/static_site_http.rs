@@ -157,7 +157,12 @@ fn read_response(stream: &mut aetherlink_core::tls::ClientTlsStream) -> Response
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
         let read = stream.read(&mut byte).expect("read head");
-        assert_ne!(read, 0, "connection closed mid-head: {:?}", String::from_utf8_lossy(&head));
+        assert_ne!(
+            read,
+            0,
+            "connection closed mid-head: {:?}",
+            String::from_utf8_lossy(&head)
+        );
         head.push(byte[0]);
         assert!(head.len() < 64 * 1024, "head too long");
     }
@@ -226,7 +231,10 @@ fn every_page_is_reachable_with_its_own_metadata() {
         );
         assert_eq!(response.status(), 200, "{path}: {}", response.head);
         assert!(
-            response.header("content-type").unwrap_or_default().contains("text/html"),
+            response
+                .header("content-type")
+                .unwrap_or_default()
+                .contains("text/html"),
             "{path}: content type"
         );
         assert!(response.header("date").is_some(), "{path}: no Date");

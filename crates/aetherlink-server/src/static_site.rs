@@ -570,7 +570,11 @@ impl Site {
         .into_iter()
         .flatten()
         .map(|host| host.trim().to_ascii_lowercase())
-        .map(|host| host.strip_prefix("www.").unwrap_or(host.as_str()).to_string())
+        .map(|host| {
+            host.strip_prefix("www.")
+                .unwrap_or(host.as_str())
+                .to_string()
+        })
         .find(|host| is_valid_host(host))
     }
 }
@@ -603,7 +607,10 @@ fn not_modified(request: &Request, etag: &Option<String>, last_modified: Option<
                 .any(|candidate| candidate.trim().trim_start_matches("W/") == our);
     }
     if let (Some(since), Some(last_modified)) = (
-        request.if_modified_since.as_deref().and_then(parse_http_date),
+        request
+            .if_modified_since
+            .as_deref()
+            .and_then(parse_http_date),
         last_modified,
     ) {
         // Second granularity, like every filesystem-backed server: `<=` and not
@@ -925,7 +932,9 @@ fn is_valid_host(host: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
-        && name.split('.').all(|label| !label.is_empty() && label.len() <= 63)
+        && name
+            .split('.')
+            .all(|label| !label.is_empty() && label.len() <= 63)
 }
 
 fn reason(status: u16) -> &'static str {
@@ -1016,7 +1025,9 @@ fn read_head(
         if waiting {
             // One blocking read on the armed idle timeout: no bytes means the
             // connection is done (that is the idle timeout doing its job).
-            let _ = stream.get_ref().set_read_timeout(Some(CONNECTION_IDLE_TIMEOUT));
+            let _ = stream
+                .get_ref()
+                .set_read_timeout(Some(CONNECTION_IDLE_TIMEOUT));
             let mut buf = [0u8; WIRE_CHUNK];
             match read_tls_step(stream, &mut buf) {
                 Ok(0) => return Err(HeadError::Closed),
@@ -1591,11 +1602,7 @@ fn days_from_civil(year: i64, month: u64, day: u64) -> i64 {
 /// Inverse of [`days_from_civil`]: `(year, month, day)`.
 fn civil_from_days(days: i64) -> (i64, u64, u64) {
     let days = days + 719_468;
-    let era = if days >= 0 {
-        days
-    } else {
-        days - 146_096
-    } / 146_097;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
     let day_of_era = days - era * 146_097;
     let year_of_era =
         (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -1623,10 +1630,7 @@ mod tests {
         "</head><body><h1>site</h1></body></html>"
     );
 
-    fn site_with_settings(
-        files: &[(&str, &str)],
-        settings: SiteSettings,
-    ) -> (PathBuf, Site) {
+    fn site_with_settings(files: &[(&str, &str)], settings: SiteSettings) -> (PathBuf, Site) {
         static CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "aether-site-{}-{}",
@@ -1743,11 +1747,13 @@ mod tests {
             Some(505)
         );
         assert_eq!(
-            Request::parse(concat!(
-                "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n",
-                "Transfer-Encoding: chunked\r\n\r\n"
+            Request::parse(
+                concat!(
+                    "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n",
+                    "Transfer-Encoding: chunked\r\n\r\n"
+                )
+                .as_bytes()
             )
-            .as_bytes())
             .err(),
             Some(400)
         );
@@ -1755,7 +1761,10 @@ mod tests {
             Request::parse(b"GET /a%zz HTTP/1.1\r\nHost: h\r\n\r\n").err(),
             Some(400)
         );
-        assert_eq!(Request::parse(&[b'G'; MAX_REQUEST_LINE + 8]).err(), Some(414));
+        assert_eq!(
+            Request::parse(&[b'G'; MAX_REQUEST_LINE + 8]).err(),
+            Some(414)
+        );
     }
 
     #[test]
@@ -1891,8 +1900,8 @@ mod tests {
             "<body>page-404</body></html>"
         );
         let (_dir, site) = site_with(&[("four-oh-four.html", page)]);
-        let body = String::from_utf8(site.error_body(404, "Not Found", &Request::probe()))
-            .expect("utf8");
+        let body =
+            String::from_utf8(site.error_body(404, "Not Found", &Request::probe())).expect("utf8");
         assert!(body.contains("page-404"), "own 404 page not used");
         // Never leaked as a page of its own... and the name that would be
         // indexable as `/404` is not a file at all.
@@ -2009,8 +2018,7 @@ mod tests {
         let partial: VecDeque<u8> = VecDeque::from(b"GET / HTTP/1.1\r\n".to_vec());
         assert_eq!(head_end(&partial, 0), None);
         // Resuming from a later offset still finds a straddling terminator.
-        let more: VecDeque<u8> =
-            VecDeque::from(b"GET / HTTP/1.1\r\nHost: h\r\n\r\nnext".to_vec());
+        let more: VecDeque<u8> = VecDeque::from(b"GET / HTTP/1.1\r\nHost: h\r\n\r\nnext".to_vec());
         assert_eq!(head_end(&more, 19), Some(27));
     }
 

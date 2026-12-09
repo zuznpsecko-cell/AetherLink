@@ -6,11 +6,11 @@
 //! today (DNS resolution) and fails the rest with an explicit pending error
 //! instead of silently no-op'ing.
 
-/// Windows capture/apply helpers (pure parsers + thin `route`/`netsh` builders).
-pub mod windows;
 /// Linux capture/apply helpers (`ip`, resolv.conf, nmcli hotspot): compiled
 /// on every target like `windows` so call sites stay `cfg!`-runtime splits.
 pub mod linux;
+/// Windows capture/apply helpers (pure parsers + thin `route`/`netsh` builders).
+pub mod windows;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
