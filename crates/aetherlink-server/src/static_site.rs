@@ -314,6 +314,15 @@ impl Site {
     fn respond(&self, request: &Request) -> Response {
         match request.method {
             Method::Get | Method::Head => self.respond_get(request),
+            // `Allow` names OPTIONS, so it has to answer for itself: every
+            // mainstream static host replies `200` with a zero-length body.
+            Method::Options => Response::new(
+                200,
+                "OK",
+                Payload::Bytes(Vec::new()),
+                "text/plain; charset=utf-8",
+            )
+            .with_allow("GET, HEAD, OPTIONS"),
             // Static hosting answers 405 (not a proxy error) to writes.
             Method::Other => self
                 .error_response_inner(405, "Method Not Allowed", request)
@@ -703,6 +712,8 @@ impl Response {
 enum Method {
     Get,
     Head,
+    /// Advertised in `Allow`, so it must not be a `405` itself.
+    Options,
     /// Any other method: answered with `405`, never relayed.
     Other,
 }
@@ -769,6 +780,7 @@ impl Request {
         let method = match parts.next().ok_or(400u16)? {
             "GET" => Method::Get,
             "HEAD" => Method::Head,
+            "OPTIONS" => Method::Options,
             other if is_token(other) => Method::Other,
             _ => return Err(400),
         };
@@ -1019,7 +1031,10 @@ fn read_head(
         if let Some(end) = head_end(inbox, searched) {
             return Ok(take(inbox, end));
         }
-        if inbox.len() > MAX_REQUEST_HEAD {
+        // Only the last 3 bytes can still hold a straddling terminator end, so
+        // a backlog past the bound means the head is over the bound whatever
+        // arrives next: answer `431` now instead of waiting out the deadline.
+        if !waiting && inbox.len() > MAX_REQUEST_HEAD + 3 {
             return Err(HeadError::TooLarge);
         }
         // Rescan the last three bytes too: a terminator may straddle a read.
@@ -1386,8 +1401,15 @@ fn mtime_secs(path: &Path) -> u64 {
 /// This is the traversal guard of last resort: `resolve` already refuses `..`
 /// and control bytes, but a symlink *inside* the root pointing outside it must
 /// not turn the decoy into a file-disclosure endpoint.
+///
+/// `root` is canonicalized here as well, not just at load time: when the root
+/// is reached through a symlink (`/var/www/site -> /srv/something`),
+/// `canonicalize` returns the *targets*, so comparing against the raw root
+/// rejected every file of a perfectly valid site. `Site` keeps `root` raw and
+/// compares only resolved paths.
 fn confine(root: &Path, candidate: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(candidate).ok()?;
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     real.starts_with(root).then_some(real)
 }
 
@@ -1802,6 +1824,41 @@ mod tests {
         assert!(!close.keep_alive());
         let http10 = Request::parse(b"GET / HTTP/1.0\r\nHost: h\r\n\r\n").expect("1.0");
         assert!(!http10.keep_alive());
+    }
+
+    #[test]
+    fn options_is_answered_not_refused() {
+        // `Allow: GET, HEAD, OPTIONS` would be a lie if OPTIONS were a 405.
+        let (_dir, site) = site_with(&[]);
+        let options = Request::parse(b"OPTIONS / HTTP/1.1\r\nHost: h\r\n\r\n").expect("options");
+        let response = site.respond(&options);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.allow, Some("GET, HEAD, OPTIONS"));
+        assert_eq!(response.body_len(), 0);
+    }
+
+    #[test]
+    fn a_root_behind_a_symlink_still_serves() {
+        // Deploys commonly reach the site through a symlink. The confinement
+        // check compares resolved paths, so the root must be resolved too;
+        // otherwise every single file of a valid site became a 403.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let (real, _) = site_with(&[("site.css", "body{}")]);
+            let link = std::env::temp_dir().join(format!(
+                "aether-link-{}-{}",
+                std::process::id(),
+                now_secs()
+            ));
+            let _ = std::fs::remove_file(&link);
+            symlink(&real, &link).expect("symlink");
+            let site = Site::load(link.clone(), SiteSettings::default()).expect("site");
+            let response = site.respond(&get("/site.css"));
+            assert_eq!(response.status, 200, "symlinked root served nothing");
+            assert!(matches!(site.resolve("/site.css"), Resolution::File(_)));
+            let _ = std::fs::remove_file(&link);
+        }
     }
 
     #[test]
