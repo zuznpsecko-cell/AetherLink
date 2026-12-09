@@ -136,11 +136,9 @@ Hosts (.NET, Kotlin) talk to `aetherlink_core` through a C ABI
 
 ## Known limitations
 
-- **Desktop client is Windows-only.** The Linux TUN backend is not
-  implemented (`TunInterface::open` returns an error off Windows).
 - **TLS fingerprint is rustls defaults.** Phase T (golden TLS profile,
-  fallback-shape tests, DEC-012) is not done. ALPN: the client offers
-  `h2,http/1.1`, the server only `http/1.1` (DEC-007 amendment).
+  DEC-012) is not done. ALPN: the client offers `h2,http/1.1`, the server only
+  `http/1.1` (DEC-007 amendment).
 - **The fallback is HTTP/1.1 only** (no `h2`, no gzip): a small static origin
   with real statuses, validators and keep-alive (DEC-027, `docs/FALLBACK_SITE.md`).
 
