@@ -1,6 +1,6 @@
 # AetherLink v1.5 — Implementation Status
 
-_Last Updated: 2026-12-04 (Linux desktop client: TUN full tunnel + rollback, WiFi hotspot sharing, GUI port; поверх `main` = `53f3f97`)._
+_Last Updated: 2026-12-09 (G2 fallback: многостраничный сайт за настоящим HTTP/1.1-origin, DEC-027; попутно починены три теста клиента, пришедшие красными из `main`)._
 
 ## Сейчас
 
@@ -18,7 +18,7 @@ _Last Updated: 2026-12-04 (Linux desktop client: TUN full tunnel + rollback, WiF
   TUN full tunnel + rollback + WiFi-hotspot share, GUI через `run_gui_ubuntu.sh`);
   Android — Rust-часть и Kotlin-хост готовы, профили подключений
   добавлены (DEC-013), на устройстве не проверено (`docs/ANDROID.md`).
-- Решения: DEC-001…DEC-025 в `docs/DECISIONS.md`.
+- Решения: DEC-001…DEC-027 в `docs/DECISIONS.md`.
 
 ## Overview
 
@@ -53,7 +53,7 @@ _Last Updated: 2026-12-04 (Linux desktop client: TUN full tunnel + rollback, WiF
 - [x] Root `Cargo.toml` with workspace config
 - [x] Individual crate `Cargo.toml` files
 - [x] `protocol/` crate with golden test harness
-- [x] `DECISIONS.md` (DEC-001..DEC-024)
+- [x] `DECISIONS.md` (DEC-001..DEC-027)
 - [x] `STATUS.md` (this file)
 - [x] Basic `README.md`
 
