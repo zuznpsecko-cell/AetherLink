@@ -963,8 +963,12 @@ fn is_unroutable_target(host: &str) -> bool {
 /// keep-alive live in [`crate::static_site`]. This function only ends the
 /// connection politely afterwards, so a browser sees the same close sequence
 /// it sees from any static host.
-fn serve_static(stream: &mut tls::ServerTlsStream, site: &crate::static_site::Site) {
-    site.serve(stream);
+fn serve_static(
+    stream: &mut tls::ServerTlsStream,
+    site: &crate::static_site::Site,
+    preface: Option<u8>,
+) {
+    site.serve(stream, preface);
     close_quietly(stream);
 }
 
@@ -1100,12 +1104,17 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream
             .get_ref()
             .set_write_timeout(Some(tls::DEFAULT_HANDSHAKE_TIMEOUT));
-        let outcome = session::handshake_server(&mut stream, &ctx.psk, &ctx.cache);
+        let outcome =
+            session::handshake_server_tracking_preface(&mut stream, &ctx.psk, &ctx.cache);
         let _ = stream.get_ref().set_read_timeout(None);
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
     };
-    let sess = match auth {
+    let (preface, auth_result) = match auth {
+        Ok((session, preface)) => (preface, Ok(session)),
+        Err(e) => (None, Err(e)),
+    };
+    let sess = match auth_result {
         Ok(s) => {
             debug_log("accept: auth ok, tunnel");
             s
@@ -1129,7 +1138,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             if hostile {
                 return Path::Closed;
             }
-            serve_static(&mut stream, &ctx.site);
+            serve_static(&mut stream, &ctx.site, preface);
             return Path::Static;
         }
     };

@@ -240,8 +240,14 @@ impl Site {
     /// Never panics and never propagates errors: a decoy that returns a Rust
     /// error (or a half-written head) looks like nothing a real site does, so
     /// every failure path ends in a clean TLS close instead.
-    pub fn serve(&self, stream: &mut tls::ServerTlsStream) {
+    pub fn serve(&self, stream: &mut tls::ServerTlsStream, preface: Option<u8>) {
+        // The AUTH gate consumed the first byte of the connection before it
+        // failed; on HTTPS that byte is the `G` of `GET`. Put it back, or the
+        // router would answer a request the peer never sent (`ET / HTTP/1.1`).
         let mut inbox: VecDeque<u8> = VecDeque::new();
+        if let Some(byte) = preface {
+            inbox.push_back(byte);
+        }
         for request_index in 0..MAX_REQUESTS_PER_CONNECTION {
             let idle = request_index > 0;
             // The wait for the first byte of a reused connection is armed

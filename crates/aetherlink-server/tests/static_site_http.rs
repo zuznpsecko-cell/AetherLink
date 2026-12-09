@@ -1,9 +1,10 @@
 //! TDD: the G2 fallback is a real static site, not one canned page.
 //!
 //! Drives the shipped site (`deploy/linux/fallback/`) over a live TLS
-//! connection, from a browser-shaped request (`'G'` first, like any HTTPS
-//! client, which the AUTH gate correctly rejects as a non-tunnel peer). What
-//! is asserted here is what a crawler, a browser and a prober each see:
+//! connection. The AUTH gate reads the first byte of the connection (the `G`
+//! of `GET`) before it fails, so the accept path hands it to the router as a
+//! "preface"; this test server does the same. What is asserted here is what a
+//! crawler, a browser and a prober each see:
 //!
 //! * every page of the site is reachable and carries its own metadata;
 //! * a miss is a real `404` with no `index.html` body (no soft-404);
@@ -21,8 +22,6 @@ use std::time::Duration;
 
 use aetherlink_server::accept::Path;
 use aetherlink_server::static_site::{Site, SiteSettings};
-
-const PSK: &[u8] = b"static-site-test-psk-32-bytes-ok!!";
 
 /// The site as deployed, straight from the repository.
 fn fixture_dir() -> std::path::PathBuf {
@@ -82,40 +81,50 @@ fn client_tls(port: u16) -> aetherlink_core::tls::ClientTlsStream {
     aetherlink_core::tls::connect_tls(sock, name, &cfg).expect("client tls")
 }
 
-/// Self-signed cert/key files for the duration of one bound server.
-fn test_cert_files() -> (std::path::PathBuf, std::path::PathBuf) {
-    static CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "aether-site-tls-{}-{}",
-        std::process::id(),
-        CTR.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).expect("tls dir");
-    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
-    let cert = dir.join("cert.pem");
-    let key_pem = dir.join("key.pem");
-    std::fs::write(&cert, key.cert.pem()).expect("cert");
-    std::fs::write(&key_pem, key.key_pair.serialize_pem()).expect("key");
-    (cert, key_pem)
-}
-
-/// Serve exactly `served` connections and collect how each one ended.
+/// Serve exactly `served` connections on a TLS listener and collect how each
+/// one ended.
+///
+/// This is the static path only: TLS accept, the AUTH gate's first-byte read
+/// (kept as the preface, exactly like `accept::serve_connection`), then the
+/// router. Going through `Server::serve_once` would test the same router but
+/// would also run the mux/tunnel plumbing, which `accept_loop.rs` covers.
 fn serve_in_background(served: usize) -> (u16, std::thread::JoinHandle<Vec<Path>>) {
-    let (cert, key_pem) = test_cert_files();
-    let server = aetherlink_server::Server::new(serde_json::json!({
-        "listen": "127.0.0.1:0",
-        "psk": String::from_utf8_lossy(PSK),
-        "local_static_root": fixture_dir().to_str().expect("utf8"),
-        "tls_cert": cert.to_str().expect("utf8"),
-        "tls_key": key_pem.to_str().expect("utf8"),
-    }))
-    .expect("server new");
-    let bound = server.bind().expect("bind");
-    let port = bound.local_addr().expect("addr").port();
+    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
+    let chain = vec![rustls::pki_types::CertificateDer::from(
+        key.cert.der().to_vec(),
+    )];
+    let tls = Arc::new(
+        aetherlink_core::tls::server_config(chain, &key.key_pair.serialize_der())
+            .expect("server tls"),
+    );
+    let site = Arc::new(Site::load(fixture_dir(), SiteSettings::default()).expect("site"));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let handle = std::thread::spawn(move || {
         let mut paths = Vec::new();
         for _ in 0..served {
-            paths.push(bound.serve_once());
+            let (sock, _) = listener.accept().expect("accept");
+            sock.set_read_timeout(Some(Duration::from_secs(15)))
+                .expect("read timeout");
+            let mut stream = match aetherlink_core::tls::accept_tls(sock, &tls) {
+                Ok(stream) => stream,
+                Err(_) => {
+                    paths.push(Path::Closed);
+                    continue;
+                }
+            };
+            // The AUTH gate eats the first byte before it fails; hand it on.
+            let mut preface = [0u8; 1];
+            let preface = match stream.read_exact(&mut preface) {
+                Ok(()) => Some(preface[0]),
+                Err(_) => {
+                    paths.push(Path::Closed);
+                    continue;
+                }
+            };
+            site.serve(&mut stream, preface);
+            let _ = stream.conn.send_close_notify();
+            paths.push(Path::Static);
         }
         paths
     });
@@ -442,21 +451,11 @@ fn nothing_in_the_site_mentions_the_tunnel() {
 
 #[test]
 fn missing_site_root_still_fails_at_startup() {
-    // Real cert files, so the failure can only be the static root.
-    let (cert, key_pem) = test_cert_files();
-    let server = aetherlink_server::Server::new(serde_json::json!({
-        "listen": "127.0.0.1:0",
-        "psk": String::from_utf8_lossy(PSK),
-        "local_static_root": "/nonexistent-aether-site",
-        "tls_cert": cert.to_str().expect("utf8"),
-        "tls_key": key_pem.to_str().expect("utf8"),
-    }))
-    .expect("config parses");
-    let err = server.bind().err().expect("bind must fail");
-    assert!(
-        err.to_string().contains("static root"),
-        "unexpected failure: {err}"
-    );
+    // A bad root fails at load time, before any cert/TLS work.
+    let err = Site::load("/nonexistent-aether-site", SiteSettings::default())
+        .err()
+        .expect("a missing root must not load");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[test]

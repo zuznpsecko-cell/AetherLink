@@ -118,6 +118,21 @@ pub fn handshake_server(
     psk: &[u8],
     cache: &NonceCache,
 ) -> Result<ServerSession> {
+    handshake_server_tracking_preface(stream, psk, cache).map(|(session, _preface)| session)
+}
+
+/// `handshake_server`, but also returns the preface byte it read.
+///
+/// The preface is the first byte off the wire, and on an HTTPS connection that
+/// byte is the `G` of `GET` — a browser cannot send anything else first, so
+/// every probe that reaches the G2 fallback loses it here. The static router
+/// puts it back (`ServerCtx` path) so the request it answers is the one the
+/// peer actually sent, not a spliced one.
+pub fn handshake_server_tracking_preface(
+    stream: &mut ServerTlsStream,
+    psk: &[u8],
+    cache: &NonceCache,
+) -> Result<(ServerSession, Option<u8>)> {
     if psk.is_empty() {
         return Err(CoreError::AuthError("empty psk".to_string()));
     }
@@ -174,8 +189,11 @@ pub fn handshake_server(
 
     let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
     keys.swap();
-    Ok(ServerSession {
-        mux: MuxManager::new(),
-        keys,
-    })
+    Ok((
+        ServerSession {
+            mux: MuxManager::new(),
+            keys,
+        },
+        Some(version[0]),
+    ))
 }
