@@ -82,12 +82,32 @@ fn client_tls(port: u16) -> aetherlink_core::tls::ClientTlsStream {
     aetherlink_core::tls::connect_tls(sock, name, &cfg).expect("client tls")
 }
 
+/// Self-signed cert/key files for the duration of one bound server.
+fn test_cert_files() -> (std::path::PathBuf, std::path::PathBuf) {
+    static CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "aether-site-tls-{}-{}",
+        std::process::id(),
+        CTR.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("tls dir");
+    let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
+    let cert = dir.join("cert.pem");
+    let key_pem = dir.join("key.pem");
+    std::fs::write(&cert, key.cert.pem()).expect("cert");
+    std::fs::write(&key_pem, key.key_pair.serialize_pem()).expect("key");
+    (cert, key_pem)
+}
+
 /// Serve exactly `served` connections and collect how each one ended.
 fn serve_in_background(served: usize) -> (u16, std::thread::JoinHandle<Vec<Path>>) {
+    let (cert, key_pem) = test_cert_files();
     let server = aetherlink_server::Server::new(serde_json::json!({
         "listen": "127.0.0.1:0",
         "psk": String::from_utf8_lossy(PSK),
         "local_static_root": fixture_dir().to_str().expect("utf8"),
+        "tls_cert": cert.to_str().expect("utf8"),
+        "tls_key": key_pem.to_str().expect("utf8"),
     }))
     .expect("server new");
     let bound = server.bind().expect("bind");
@@ -422,13 +442,21 @@ fn nothing_in_the_site_mentions_the_tunnel() {
 
 #[test]
 fn missing_site_root_still_fails_at_startup() {
+    // Real cert files, so the failure can only be the static root.
+    let (cert, key_pem) = test_cert_files();
     let server = aetherlink_server::Server::new(serde_json::json!({
         "listen": "127.0.0.1:0",
         "psk": String::from_utf8_lossy(PSK),
         "local_static_root": "/nonexistent-aether-site",
+        "tls_cert": cert.to_str().expect("utf8"),
+        "tls_key": key_pem.to_str().expect("utf8"),
     }))
     .expect("config parses");
-    assert!(server.bind().is_err(), "bad root must fail fast");
+    let err = server.bind().err().expect("bind must fail");
+    assert!(
+        err.to_string().contains("static root"),
+        "unexpected failure: {err}"
+    );
 }
 
 #[test]
