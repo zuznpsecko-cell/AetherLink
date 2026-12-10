@@ -22,7 +22,18 @@ use aetherlink_server::accept::{serve_connection, Path, ServerCtx};
 mod wire_help;
 
 const PSK: &[u8] = b"phase-b-test-psk-32-bytes-long!!!!";
-const STATIC_BODY: &[u8] = b"<html><body>parking</body></html>";
+
+/// The fallback site every `ServerCtx` in this file shares: the real fixture
+/// pages from `deploy/linux/fallback/` (a tiny parking page would hide
+/// routing bugs), loaded once per process.
+fn test_site() -> aetherlink_server::static_site::Site {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback");
+    aetherlink_server::static_site::Site::load(
+        dir,
+        aetherlink_server::static_site::SiteSettings::default(),
+    )
+    .expect("fixture site")
+}
 
 fn ctx() -> ServerCtx {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
@@ -35,7 +46,7 @@ fn ctx() -> ServerCtx {
         tls: tls_cfg,
         psk: PSK.to_vec(),
         cache: NonceCache::new(),
-        static_body: STATIC_BODY.to_vec(),
+        site: std::sync::Arc::new(test_site()),
         dns_upstream: vec!["1.1.1.1:53".to_string()],
         blocklist: aetherlink_server::blocklist::Blocklist::default(),
         // Tests relay to 127.0.0.1 on purpose; the policy itself is
@@ -169,13 +180,23 @@ fn bad_auth_gets_static_without_banner() {
     .encode(&mut hb);
     stream.write_all(&hb).expect("header");
     stream.write_all(&[0xABu8; 64]).expect("bad auth body");
+    // Then a real request. The router starts parsing from the first byte the
+    // gate consumed (the preface), so what it sees is garbage followed by this
+    // `GET`: a malformed request line, i.e. a 4xx — answered, not hung, and
+    // never a spliced 200.
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: selmedia.ru\r\nConnection: close\r\n\r\n")
+        .expect("http request");
     stream.flush().expect("flush");
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).expect("read static");
     let text = String::from_utf8_lossy(&resp);
-    // Then: plain static HTTP, no tunnel/proxy/vpn banner.
-    assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
-    assert!(text.contains("parking"));
+    // Then: a real HTTP/1.1 answer — a status line with the headers a generic
+    // host sends — and no tunnel/proxy/vpn banner anywhere. The head it parses
+    // is `garbage + GET`, so the status is a client error, not a `200`.
+    assert!(text.starts_with("HTTP/1.1 4"), "not a 4xx answer: {text}");
+    assert!(text.contains("\r\nDate: "), "no Date header: {text}");
+    assert!(text.contains("\r\nServer: "), "no Server header: {text}");
     let lower = text.to_lowercase();
     for banned in ["tunnel", "proxy", "vpn"] {
         assert!(!lower.contains(banned), "banner leak: {banned}");
@@ -206,7 +227,7 @@ fn plaintext_probe_is_closed() {
     raw.read_to_end(&mut buf).expect("read");
     let text = String::from_utf8_lossy(&buf);
     assert!(!text.contains("200 OK"), "nothing served, got: {text}");
-    assert!(!text.contains("parking"), "nothing served, got: {text}");
+    assert!(!text.contains("СелМедиа"), "nothing served, got: {text}");
     server.join().expect("server thread");
 }
 

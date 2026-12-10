@@ -1352,3 +1352,104 @@ with the same gates:
   it idempotently; `deploy/windows/uninstall.ps1` calls it before deleting the
   binaries and only falls back to `pnputil /remove-device` when the exe is
   already gone. `up_full` and the wire protocol are unchanged.
+
+---
+
+## DEC-027: The static fallback is a real site, not one canned page
+
+**Date:** 2026-12-09
+**Status:** Accepted (extends DEC-012)
+
+### Context
+The G2 fallback was one hardcoded answer: `200 OK` + `Content-Type: text/html`
++ the bytes of `local_static_root/index.html`, whatever was requested. That is
+visible from the outside in three independent ways:
+
+- **Probing shape.** `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and any
+  random path all returned the same HTML page with `200`. A host that answers
+  `200 text/html` to `/favicon.ico` is not a real site, which is precisely the
+  signal DEC-012 says must not exist.
+- **Indexing shape.** A one-page decoy with no `robots.txt`, no `sitemap.xml`
+  and no canonical links cannot be indexed as a site, and every missing URL
+  becomes duplicate content (soft 404). Operators asked for a decoy that
+  survives a "does this look like a real business site" check, including the
+  search-engine one.
+- **Protocol shape.** No `Date` header, no validators, no `HEAD` handling,
+  `POST` answered as `GET`, and `Connection: close` on every single request —
+  none of that matches a static host, all of it is trivially fingerprintable.
+
+### Decision
+- The fallback is a **small static HTTP/1.1 origin** (`static_site.rs`):
+  request parsing, path → file resolution, MIME by extension, real `404`/`403`/
+  `405`/`431`, `HEAD`, request-body draining (fixed-length and chunked), and
+  keep-alive with an idle timeout.
+- **Traversal is closed by construction**: `..` is denied, control bytes are
+  rejected, and every candidate must `canonicalize()` inside the root, so a
+  symlink cannot turn the decoy into a file-disclosure endpoint.
+- **Error pages are pages of the site** (`four-oh-four.html`), rendered without
+  a stack trace and without any tunnel/proxy/VPN marker; `X-Robots-Tag:
+  noindex` on every error response.
+- **`/services` → `services.html`** (nginx's `$uri.html` convention) so the
+  pages can be linked extensionless without the files drifting out of sync.
+  `/404` deliberately does **not** exist: the 404 template is a template, not
+  an indexable duplicate of every error response.
+- **Per-page metadata** is injected by the server without editing files:
+  `index.html`'s own `<title>`/description are removed from the in-memory
+  template and put back at the same offset, so the home page is byte-identical
+  to the file while the error page does not inherit its description. A page
+  with no metadata of its own is streamed verbatim from disk.
+- **Optional knobs** stay inert by default: `canonical_host` and
+  `canonical_links` (`false`) exist for operators who want the decoy tied to a
+  fixed name; the shipped pages carry their own canonical links.
+- `Server: nginx/1.24.0` is sent. Announcing nothing is itself a rarity among
+  static hosts, and the value carries no version of ours.
+
+### Non-goals (explicitly out of scope)
+- HTTP/2 on the fallback: the server offers `http/1.1` only (DEC-007
+  amendment), and `h2` framing would be a much larger surface for a decoy.
+- gzip/brotli, ranges, directory listings, `If-Range`, `Vary`, dynamic
+  content, forms, reverse proxying. Files under the root and nothing else
+  (`No-Proxy-Surface`).
+- Cache headers beyond validators (`Cache-Control`): the pages are tiny and a
+  short `keepalive_timeout` is deliberate (one thread per connection).
+
+### Consequences
+- The unauthenticated surface grew from ~3 KB of one page to a router plus a
+  multi-page site. It is reachable only after AUTH fails, holds no secrets, and
+  its failure modes are "a file is missing" (404) or "the peer is hostile"
+  (close) — both already bounded by the connection cap (`DEC-015`).
+- Tests: `server/tests/static_site_http.rs` drives the shipped site over TLS
+  (pages, assets, 404, `HEAD`, `405`, `304`, keep-alive, traversal; see the
+  2026-12-09 amendment below for the preface byte);
+  `scripts/check_static_site.py` checks content invariants (dead links,
+  sitemap ↔ pages, duplicate titles, banned words) without a Rust build.
+- Deploy installs the whole `deploy/linux/fallback/` tree and refreshes it on
+  every run: an outdated decoy page is exactly what a prober notices.
+
+### Amendment (2026-12-09): the bytes the AUTH gate eats
+
+Implementation note found by the new tests, worth writing down because it is
+easy to reintroduce: `session::handshake_server` must read from the wire before
+it can decide anything, and everything it reads belongs to the peer's request.
+
+* A browser sends `GET`. The gate reads one byte looking for the preface, so
+  the router used to receive `ET / HTTP/1.1` and answered `405` to every
+  browser and crawler.
+* A peer whose request happens to look like an AUTH frame makes the gate read
+  the 24-byte header and the 64-byte body as well — 89 bytes that are the head
+  of *its* request.
+
+`handshake_server_with_preface(stream, psk, cache, &mut consumed)` reports every
+byte the exchange read into the caller's buffer, filled as it reads, so the
+bytes survive the failure path. `accept::serve_connection` passes them to
+`Site::serve(stream, consumed)`, which seeds the request buffer with them.
+
+Nothing about AUTH changed: the handshake reads the same bytes in the same
+order, proposes the same keys, and a wrong preface/token still fails. A
+hostile or truncated AUTH still closes the connection without a page. The
+pre-existing `handshake_server()` keeps its signature (tunnel call sites
+untouched) and simply discards the buffer, so a tunnel peer's first frame,
+which rustls keeps in its own read buffer, is read by `tunnel_loop` exactly as
+before. `server/tests/{static_site_http,bind_serve,accept_loop}.rs` drive the
+plain browser shape (TLS + `GET`, no AUTH) and the AUTH-shaped probe, so a
+refactor cannot drop the replay silently.

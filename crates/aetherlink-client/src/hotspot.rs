@@ -35,7 +35,10 @@ struct HotspotState {
 
 /// Sidecar next to the recovery state file.
 fn sidecar_path(state_path: &Path) -> PathBuf {
-    state_path.with_extension("hotspot.json")
+    // Replace the file name, not the extension: `with_extension` would turn
+    // `state.json` into `state.hotspot.json`, while the sidecar is a sibling
+    // with its own name (`hotspot.json`).
+    state_path.with_file_name("hotspot.json")
 }
 
 /// Prepared `iptables` argv templates with `-A` as the action slot.
@@ -136,8 +139,7 @@ fn wifi_device(hotspot: &HotspotConfig) -> Result<String> {
 pub fn up(state_path: &Path, hotspot: &HotspotConfig) -> Result<()> {
     let sidecar = sidecar_path(state_path);
     let wifi = wifi_device(hotspot)?;
-    let prev = std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
-        .unwrap_or_default();
+    let prev = std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward").unwrap_or_default();
     let state = HotspotState {
         ip_forward_prev: prev.trim().to_string(),
         wifi: wifi.clone(),
@@ -146,8 +148,7 @@ pub fn up(state_path: &Path, hotspot: &HotspotConfig) -> Result<()> {
     let raw = serde_json::to_string_pretty(&state)
         .map_err(|e| ClientError::PlatformError(format!("hotspot sidecar: {e}")))?;
     let msg = format!("hotspot sidecar write: {}", sidecar.display());
-    std::fs::write(&sidecar, raw)
-        .map_err(|e| ClientError::PlatformError(format!("{msg}: {e}")))?;
+    std::fs::write(&sidecar, raw).map_err(|e| ClientError::PlatformError(format!("{msg}: {e}")))?;
     if let Err(e) = apply(hotspot, &wifi, &state.ip_forward_prev) {
         let _ = down(state_path);
         return Err(e);
@@ -274,7 +275,8 @@ mod tests {
 
     #[test]
     fn wifi_device_parses_nmcli_terse_status() {
-        let out = "wlp3s0:wifi:connected:Home\neth0:ethernet:connected:Wired\nlo:loopback:unmanaged:\n";
+        let out =
+            "wlp3s0:wifi:connected:Home\neth0:ethernet:connected:Wired\nlo:loopback:unmanaged:\n";
         assert_eq!(parse_wifi_device(out).as_deref(), Some("wlp3s0"));
         assert_eq!(parse_wifi_device("eth0:ethernet:connected:Wired\n"), None);
         assert_eq!(parse_wifi_device(""), None);

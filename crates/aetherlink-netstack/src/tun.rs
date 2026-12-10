@@ -420,7 +420,9 @@ impl TunInterface {
         for (slot, byte) in ifr.ifr_name.iter_mut().zip(config.name.as_bytes()) {
             *slot = *byte as libc::c_char;
         }
-        ifr.ifr_ifru.ifr_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
+        // The union member is `ifru_flags` in `libc` (the C macro form is
+        // `ifr_flags`); writing `ifr_flags` here does not compile.
+        ifr.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as libc::c_short;
         let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::TUNSETIFF, &mut ifr) };
         if rc != 0 {
             let err = std::io::Error::last_os_error();

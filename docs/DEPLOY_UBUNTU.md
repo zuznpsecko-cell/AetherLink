@@ -84,7 +84,10 @@ nano server.yaml
 - `server.listen: "0.0.0.0:443"`, `server.psk` — сгенерировать:
   `openssl rand -base64 32` (тот же PSK потом в клиент!); короче 16 байт сервер
   и клиент не примут (`psk too short`, DEC-025);
-- `local_static_root` — указать абсолютный путь `/opt/aetherlink/server/fallback`;
+- `local_static_root` — указать абсолютный путь `/opt/aetherlink/server/fallback`
+  (там лежит многостраничный сайт-заглушка, см. `docs/FALLBACK_SITE.md`);
+- `canonical_host` / `canonical_links` — необязательные ключи, по умолчанию
+  выключены: страницы уже содержат свои `<link rel="canonical">`;
 - `tls_cert` и `tls_key` — указать абсолютные пути к сертификату и ключу
   на VPS (например, пути из шага 2);
 - `dns_upstream` — по умолчанию `1.1.1.1`/`8.8.8.8`, можно не трогать;
@@ -106,8 +109,9 @@ dotnet publish dotnet/AetherLink.Server/AetherLink.Server.csproj -c Release -r l
 dotnet publish dotnet/AetherLink.Client/AetherLink.Client.csproj -c Release -r linux-x64 -o dist/ubuntu-client
 cp target/release/libaetherlink_ffi.so dist/ubuntu-server/libaetherlink_core.so
 cp target/release/libaetherlink_ffi.so dist/ubuntu-client/libaetherlink_core.so
+# Fallback-сайт (G2): многостраничная заглушка, ставится установщиком.
 mkdir -p dist/ubuntu-server/fallback
-printf '<html><body>AetherLink</body></html>\n' > dist/ubuntu-server/fallback/index.html
+cp -a deploy/linux/fallback/. dist/ubuntu-server/fallback/
 sudo ./deploy/linux/install.sh "$PWD/server.yaml"  # готовый конфиг → /opt/aetherlink
 # При повторной установке существующий конфиг не перезаписывается.
 # Для изменения сначала обновите /opt/aetherlink/server.yaml вручную с правами 0600.

@@ -159,6 +159,11 @@ sysctl -p /etc/sysctl.d/99-aetherlink.conf >/dev/null 2>&1 || true
 systemctl stop "$UNIT" 2>/dev/null || true
 cp -a "$OUT/." "$PREFIX/server/"
 chmod 0755 "$PREFIX/server/AetherLink.Server"
+# Same as update-server.sh: the decoy pages ship with the payload, otherwise an
+# update silently keeps the previous site live.
+install -d "$PREFIX/server/fallback"
+cp -a deploy/linux/fallback/. "$PREFIX/server/fallback/"
+chmod -R a+rX "$PREFIX/server/fallback"
 
 echo "==> [5/5] Start + verify..."
 systemctl start "$UNIT"

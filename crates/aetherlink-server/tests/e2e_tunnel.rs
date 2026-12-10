@@ -19,7 +19,18 @@ use aetherlink_server::accept::{serve_connection, Path, ServerCtx};
 mod wire_help;
 
 const PSK: &[u8] = b"phase-g-test-psk-32-bytes-long!!!!!";
-const STATIC_BODY: &[u8] = b"<html><body>parking</body></html>";
+
+/// The fallback site every `ServerCtx` in this file shares: the real fixture
+/// pages from `deploy/linux/fallback/` (a tiny parking page would hide
+/// routing bugs), loaded once per process.
+fn test_site() -> aetherlink_server::static_site::Site {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback");
+    aetherlink_server::static_site::Site::load(
+        dir,
+        aetherlink_server::static_site::SiteSettings::default(),
+    )
+    .expect("fixture site")
+}
 
 fn ctx() -> ServerCtx {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
@@ -32,7 +43,7 @@ fn ctx() -> ServerCtx {
         tls: tls_cfg,
         psk: PSK.to_vec(),
         cache: NonceCache::new(),
-        static_body: STATIC_BODY.to_vec(),
+        site: std::sync::Arc::new(test_site()),
         dns_upstream: vec!["1.1.1.1:53".to_string()],
         blocklist: aetherlink_server::blocklist::Blocklist::default(),
         // Tests relay to 127.0.0.1 on purpose; the policy itself is

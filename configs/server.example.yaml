@@ -3,8 +3,15 @@ server:
   tls_cert: "./cert.pem"
   tls_key: "./key.pem"
   psk: "change-me-high-entropy"
-  # Static web root for G2 fallback (no tunnel banner, static only).
+  # Static web root for the G2 fallback: a multi-page site served by a small
+  # HTTP/1.1 origin (real 404/405, MIME types, ETag/304, keep-alive). No
+  # tunnel banner, no reverse proxy — files under this root are the only
+  # thing served. `index.html` is required (startup fails without it).
   local_static_root: "./fallback"
+  # Optional: pin the site's canonical host. The shipped pages already carry
+  # their own <link rel="canonical">, so both keys stay off by default.
+  # canonical_host: "site.example.com"
+  # canonical_links: true
   dns_upstream:
     - "1.1.1.1:53"
     - "8.8.8.8:53"

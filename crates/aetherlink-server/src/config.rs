@@ -16,8 +16,21 @@ pub struct ServerConfig {
     pub tls_key: String,
     /// Pre-shared key (required, at least `MIN_PSK_LEN` bytes; never logged).
     pub psk: String,
-    /// Static web root for the G2 fallback.
+    /// Static web root for the G2 fallback (a multi-page site, served by
+    /// `static_site`; `index.html` is required, everything else is optional).
     pub local_static_root: String,
+    /// Fixed canonical host for the fallback's `<link rel="canonical">` and
+    /// for requests that arrive without a usable `Host` header.
+    ///
+    /// Optional: without it the host comes from the request, like a plain
+    /// vhost. Set it when the decoy must not follow the `Host` a prober
+    /// chooses.
+    pub canonical_host: Option<String>,
+    /// Whether the fallback's pages get a `<link rel="canonical">` added.
+    ///
+    /// **Off by default**: the files in `deploy/linux/fallback/` already carry
+    /// their own canonical links, and the server must not add a second one.
+    pub canonical_links: bool,
     /// DNS upstreams, primary first.
     pub dns_upstream: Vec<String>,
     /// Max concurrent streams per connection.
@@ -58,6 +71,16 @@ impl ServerConfig {
             )));
         }
         let local_static_root = required_str(doc, "local_static_root")?;
+        let canonical_host = doc
+            .get("canonical_host")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_string);
+        let canonical_links = doc
+            .get("canonical_links")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let tls_cert = doc
             .get("tls_cert")
             .and_then(serde_json::Value::as_str)
@@ -107,6 +130,8 @@ impl ServerConfig {
             tls_key,
             psk,
             local_static_root,
+            canonical_host,
+            canonical_links,
             dns_upstream,
             blocked_domains,
             blocked_domains_file,

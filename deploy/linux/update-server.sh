@@ -72,6 +72,12 @@ sysctl -p /etc/sysctl.d/99-aetherlink.conf >/dev/null 2>&1 || true
 systemctl stop "$UNIT" 2>/dev/null || true
 cp -a dist/ubuntu-server/. "$PREFIX/server/"
 chmod 0755 "$PREFIX/server/AetherLink.Server"
+# The decoy site is content, not state: an update that leaves the old pages
+# behind keeps serving a stale site (the one thing a prober notices). Operator
+# extras in local_static_root are not touched, only the shipped files replaced.
+install -d "$PREFIX/server/fallback"
+cp -a deploy/linux/fallback/. "$PREFIX/server/fallback/"
+chmod -R a+rX "$PREFIX/server/fallback"
 
 echo "==> [5/5] Start + verify..."
 systemctl start "$UNIT"

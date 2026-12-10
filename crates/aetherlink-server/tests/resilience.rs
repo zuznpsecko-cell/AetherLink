@@ -27,7 +27,6 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
 
 const PSK: &[u8] = b"resilience-test-psk-32-bytes-!!!!!";
-const STATIC_BODY: &[u8] = b"<html><body>parking</body></html>";
 
 /// Accept-any verifier: test-only (self-signed localhost cert).
 #[derive(Debug)]
@@ -83,13 +82,25 @@ fn tls_pair() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
     (server, client)
 }
 
+/// The fallback site every `ServerCtx` in this file shares: the real fixture
+/// pages from `deploy/linux/fallback/` (a tiny parking page would hide
+/// routing bugs), loaded once per process.
+fn test_site() -> aetherlink_server::static_site::Site {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/linux/fallback");
+    aetherlink_server::static_site::Site::load(
+        dir,
+        aetherlink_server::static_site::SiteSettings::default(),
+    )
+    .expect("fixture site")
+}
+
 fn ctx_with(max_connections: usize) -> ServerCtx {
     let (server_cfg, _) = tls_pair();
     ServerCtx {
         tls: server_cfg,
         psk: PSK.to_vec(),
         cache: NonceCache::new(),
-        static_body: STATIC_BODY.to_vec(),
+        site: std::sync::Arc::new(test_site()),
         dns_upstream: vec!["1.1.1.1:53".to_string()],
         blocklist: aetherlink_server::blocklist::Blocklist::default(),
         egress: aetherlink_server::egress::EgressPolicy::permissive(),

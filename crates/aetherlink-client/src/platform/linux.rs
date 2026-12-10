@@ -42,9 +42,11 @@ fn parse_ip_route_json(out: &str) -> Result<Vec<IpRouteRow>> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string();
-        let gateway = entry
-            .get("gateway")
-            .and_then(serde_json::Value::as_str)
+        // `ip -j route` names the next hop `gateway`; the textual form and
+        // some iproute2 builds use `via`. Accept both.
+        let gateway = ["gateway", "via"]
+            .iter()
+            .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
             .map(ToString::to_string);
         let dev = entry
             .get("dev")
@@ -203,7 +205,9 @@ pub fn reset_dns_dhcp(state_path: &Path) -> Result<()> {
 
 /// Sidecar next to the recovery state file: the pre-force resolv backup.
 fn resolv_sidecar(state_path: &Path) -> PathBuf {
-    state_path.with_extension("resolv.bak")
+    // A sibling with its own name: `with_extension` would produce
+    // `state.resolv.bak` and leave `state.json` behind in the name.
+    state_path.with_file_name("resolv.bak")
 }
 
 /// Saved resolv.conf shape: original bytes + symlink target when it was one.
@@ -247,8 +251,7 @@ fn force_dns_at(resolv: &Path, sidecar: &Path, ip: &str) -> Result<()> {
     let _ = std::fs::remove_file(resolv);
     let body = format!("nameserver {ip}\n");
     let msg = format!("resolv write: {}", resolv.display());
-    std::fs::write(resolv, body)
-        .map_err(|e| ClientError::PlatformError(format!("{msg}: {e}")))?;
+    std::fs::write(resolv, body).map_err(|e| ClientError::PlatformError(format!("{msg}: {e}")))?;
     Ok(())
 }
 
@@ -258,8 +261,8 @@ fn force_dns_at(resolv: &Path, sidecar: &Path, ip: &str) -> Result<()> {
 fn restore_resolv_at(resolv: &Path, sidecar: &Path, servers: &[String]) -> Result<()> {
     match std::fs::read_to_string(sidecar) {
         Ok(raw) => {
-            let saved: ResolvSidecar = serde_json::from_str(&raw)
-                .unwrap_or_else(|_| ResolvSidecar::default());
+            let saved: ResolvSidecar =
+                serde_json::from_str(&raw).unwrap_or_else(|_| ResolvSidecar::default());
             let _ = std::fs::remove_file(resolv);
             #[cfg(unix)]
             if let Some(target) = &saved.symlink_target {
@@ -374,9 +377,7 @@ pub fn restore_applied(platform: &mut RealPlatform, state: &UpState) -> Result<(
                 let sidecar = resolv_sidecar(&platform.state_path());
                 restore_resolv_at(Path::new("/etc/resolv.conf"), &sidecar, servers)
             }
-            RestoreOp::StopHotspot => {
-                crate::hotspot::down(&platform.state_path())
-            }
+            RestoreOp::StopHotspot => crate::hotspot::down(&platform.state_path()),
         };
         match r {
             Ok(()) => aetherlink_netstack::debug_log(&format!("replay: {op:?} ok")),
@@ -431,7 +432,10 @@ mod tests {
     fn ip_route_json_parses_rows_and_default() {
         let rows = parse_ip_route_json(ROUTE_JSON).expect("fixture parses");
         assert_eq!(rows.len(), 3);
-        let default = rows.iter().find(|row| row.dst == "default").expect("default row");
+        let default = rows
+            .iter()
+            .find(|row| row.dst == "default")
+            .expect("default row");
         assert_eq!(default.gateway.as_deref(), Some("192.168.1.1"));
         assert_eq!(default.dev.as_deref(), Some("eth0"));
         assert_eq!(rows[0].gateway, None);

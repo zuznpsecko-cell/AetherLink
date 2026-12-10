@@ -53,8 +53,11 @@ pub struct ServerCtx {
     pub psk: Vec<u8>,
     /// Nonce replay cache (TTL enforced inside).
     pub cache: NonceCache,
-    /// Static response body (must carry no tunnel banner).
-    pub static_body: Vec<u8>,
+    /// Loaded fallback site (G2): a small static origin, no tunnel markers.
+    ///
+    /// Shared by every connection: the site is immutable after `bind`, so a
+    /// per-connection copy of the pages would be pure waste.
+    pub site: Arc<crate::static_site::Site>,
     /// DNS upstreams `"ip:port"` (primary first) for the virtual
     /// resolver intercept; tried in order per datagram.
     pub dns_upstream: Vec<String>,
@@ -954,14 +957,18 @@ fn is_unroutable_target(host: &str) -> bool {
     }
 }
 
-/// Serve one static HTTP response over an open TLS stream.
-fn serve_static(stream: &mut tls::ServerTlsStream, body: &[u8]) {
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = write_tls_all(stream, head.as_bytes());
-    let _ = write_tls_all(stream, body);
+/// Serve the G2 fallback site over an open TLS stream.
+///
+/// The site is a real (tiny) HTTP/1.1 origin: paths, statuses, validators and
+/// keep-alive live in [`crate::static_site`]. This function only ends the
+/// connection politely afterwards, so a browser sees the same close sequence
+/// it sees from any static host.
+fn serve_static(
+    stream: &mut tls::ServerTlsStream,
+    site: &crate::static_site::Site,
+    consumed: &[u8],
+) {
+    site.serve(stream, consumed);
     close_quietly(stream);
 }
 
@@ -1090,6 +1097,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
     // slowloris shape as the TLS one: a peer can complete TLS and then send
     // nothing. `accept_tls` cleared the handshake timeouts, so arm one here
     // and clear it again before the tunnel loop takes the socket.
+    let mut consumed: Vec<u8> = Vec::new();
     let auth = {
         let _ = stream
             .get_ref()
@@ -1097,7 +1105,14 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream
             .get_ref()
             .set_write_timeout(Some(tls::DEFAULT_HANDSHAKE_TIMEOUT));
-        let outcome = session::handshake_server(&mut stream, &ctx.psk, &ctx.cache);
+        // `consumed` is filled as the handshake reads, so it still holds the
+        // bytes on failure — a browser's `GET` starts with the preface byte.
+        let outcome = session::handshake_server_with_preface(
+            &mut stream,
+            &ctx.psk,
+            &ctx.cache,
+            &mut consumed,
+        );
         let _ = stream.get_ref().set_read_timeout(None);
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
@@ -1126,7 +1141,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             if hostile {
                 return Path::Closed;
             }
-            serve_static(&mut stream, &ctx.static_body);
+            serve_static(&mut stream, &ctx.site, &consumed);
             return Path::Static;
         }
     };

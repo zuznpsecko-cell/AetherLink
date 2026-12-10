@@ -111,9 +111,10 @@ cp -a dist/ubuntu-server/. "$PREFIX/server/"
 chmod 0755 "$PREFIX/server/AetherLink.Server"
 mkdir -p "$PREFIX/server/fallback"
 # Neutral video-production decoy (never advertise the tunnel here: active
-# probing must see an innocent site). Keep an existing custom page.
-[ -f "$PREFIX/server/fallback/index.html" ] || \
-  cp -f "$WORK/deploy/linux/fallback/index.html" "$PREFIX/server/fallback/index.html"
+# probing must see an innocent multi-page site). Always refreshed from the
+# checkout so a re-run updates the pages; operator extras survive.
+cp -a "$WORK/deploy/linux/fallback/." "$PREFIX/server/fallback/"
+chmod -R a+rX "$PREFIX/server/fallback"
 
 echo "==> [7/9] TLS identity (Cloudflare wildcard or self-signed)..."
 
