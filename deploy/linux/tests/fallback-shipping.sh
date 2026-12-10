@@ -31,6 +31,22 @@ done
 grep -q 'local_static_root' "$root/configs/server.example.yaml" ||
   { echo "server.example.yaml has no local_static_root" >&2; fail=1; }
 
+# A unit without WorkingDirectory runs with cwd=/ , so the relative
+# `./fallback` an operator copies straight from the example would look for
+# `/fallback` and the server would not start. Pin it, don't document it.
+unit="$root/deploy/linux/aetherlink-server.service"
+grep -q '^WorkingDirectory=' "$unit" || {
+  echo "aetherlink-server.service has no WorkingDirectory (relative local_static_root breaks)" >&2
+  fail=1
+}
+
+# install.sh stages server.yaml from the example, which points at ./fallback;
+# it must rewrite that to the directory it actually fills.
+grep -qE '^[^#]*local_static_root.*PREFIX/server/fallback' "$root/deploy/linux/install.sh" || {
+  echo "install.sh does not point server.yaml at \$PREFIX/server/fallback" >&2
+  fail=1
+}
+
 # The shipped site must contain everything the router needs to answer `/`.
 [ -f "$root/deploy/linux/fallback/index.html" ] ||
   { echo "no fallback index.html" >&2; fail=1; }

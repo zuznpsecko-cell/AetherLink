@@ -6,7 +6,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-# TLS paths live inside /opt/aetherlink/server.yaml (absolute); installers
+# systemd's default cwd for a unit is `/`, so a relative local_static_root
+# (the example's `./fallback`) would resolve to `/fallback` and the server
+# would refuse to start with "read static root". Pin the install root instead:
+# a fresh config now works verbatim, and absolute paths are unaffected.
+WorkingDirectory=/opt/aetherlink/server
+# TLS and static-root paths live inside /opt/aetherlink/server.yaml; installers
 # resolve them (LE wildcard via provision_cert_ubuntu.sh, self-signed fallback).
 ExecStart=/opt/aetherlink/server/AetherLink.Server /opt/aetherlink/server.yaml
 Restart=on-failure
