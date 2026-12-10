@@ -85,7 +85,11 @@ nano server.yaml
   `openssl rand -base64 32` (тот же PSK потом в клиент!); короче 16 байт сервер
   и клиент не примут (`psk too short`, DEC-025);
 - `local_static_root` — указать абсолютный путь `/opt/aetherlink/server/fallback`
-  (там лежит многостраничный сайт-заглушка, см. `docs/FALLBACK_SITE.md`);
+  (там лежит многостраничный сайт-заглушка, см. `docs/FALLBACK_SITE.md`).
+  `install.sh` подставляет этот путь сам в свежесозданный `server.yaml`;
+  относительный `./fallback` из примера безопасен только потому, что юнит
+  задаёт `WorkingDirectory=/opt/aetherlink/server` (без него systemd стартует
+  с cwd `/` и сервер не открыл бы статику);
 - `canonical_host` / `canonical_links` — необязательные ключи, по умолчанию
   выключены: страницы уже содержат свои `<link rel="canonical">`;
 - `tls_cert` и `tls_key` — указать абсолютные пути к сертификату и ключу

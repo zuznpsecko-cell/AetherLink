@@ -32,6 +32,13 @@ chmod -R a+rX "$PREFIX/server/fallback"
 for cfg in client.example.yaml server.example.yaml; do
   [ -f "$PREFIX/$cfg" ] || cp -f "$ROOT/configs/$cfg" "$PREFIX/$cfg"
 done
+# The example config keeps the relative "./fallback"; the installed site is a
+# different directory, so a freshly staged config must be pointed at it (the
+# operator's own config is never rewritten).
+if [ ! -s "$PREFIX/server.yaml" ]; then
+  cp -f "$PREFIX/server.example.yaml" "$PREFIX/server.yaml"
+fi
+sed -i -E "s|^([[:space:]]*local_static_root:).*|\1 \"$PREFIX/server/fallback\"|" "$PREFIX/server.yaml"
 # High-throughput WAN TCP auto-tuning (16 MiB buffers + fq + BBR).
 cat >/etc/sysctl.d/99-aetherlink.conf <<'EOF'
 net.ipv4.ip_forward = 1
