@@ -50,6 +50,108 @@ const TLS_OUTBOX_MAX: usize = 512;
 /// a 24-byte `FrameHeader` across two TLS records.
 const TLS_BATCH_FRAMES: usize = 32;
 const TLS_BATCH_BYTES: usize = 16 * 1024;
+
+/// The outbound batch currently owned by `TlsTxState`. It remains active until
+/// both the plaintext suffix is empty and rustls has flushed its ciphertext.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TxBatchKind {
+    Frames(usize),
+    Keepalive,
+}
+
+/// Persistent outbound plaintext and the metadata of the batch it belongs to.
+///
+/// `buf` always contains only the unaccepted suffix. A batch is not completed
+/// until that suffix is empty *and* rustls has no ciphertext left to flush;
+/// this keeps frame/ACK and keepalive confirmation behind socket delivery.
+struct TlsTxState {
+    buf: BytesMut,
+    batch: Option<TxBatchKind>,
+}
+
+impl TlsTxState {
+    fn new() -> Self {
+        Self {
+            buf: BytesMut::with_capacity(TLS_BATCH_BYTES + 2048),
+            batch: None,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    fn plain(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// Start a frame batch without removing anything from `outbox`.
+    fn start_frames(&mut self, outbox: &VecDeque<SealedFrame>) {
+        if self.is_active() || !self.buf.is_empty() {
+            return;
+        }
+        let mut frames_in_batch = 0usize;
+        for f in outbox.iter().take(TLS_BATCH_FRAMES) {
+            let wire_len = FRAME_HEADER_SIZE + f.ciphertext.len();
+            if frames_in_batch > 0 && self.buf.len() + wire_len > TLS_BATCH_BYTES {
+                break;
+            }
+            f.header.encode(&mut self.buf);
+            self.buf.extend_from_slice(&f.ciphertext);
+            frames_in_batch += 1;
+        }
+        if frames_in_batch > 0 {
+            self.batch = Some(TxBatchKind::Frames(frames_in_batch));
+        }
+    }
+
+    /// Start the idle PING in the same persistent buffer as data frames.
+    fn start_keepalive(&mut self) {
+        if self.is_active() || !self.buf.is_empty() {
+            return;
+        }
+        // Keepalive PING has an empty, unsealed body: generation is not a
+        // nonce input here, 0 is correct.
+        FrameHeader {
+            length: 16,
+            frame_type: FrameType::Ping,
+            flags: 0,
+            stream_id: 0,
+            sequence: 0,
+            generation: 0,
+        }
+        .encode(&mut self.buf);
+        self.buf.extend_from_slice(&[0u8; 16]);
+        self.batch = Some(TxBatchKind::Keepalive);
+    }
+
+    /// Drop exactly the accepted prefix, retaining the unaccepted suffix.
+    fn consume(&mut self, accepted: usize) -> std::io::Result<()> {
+        if accepted > self.buf.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "TLS writer accepted too many bytes",
+            ));
+        }
+        let _ = self.buf.split_to(accepted);
+        Ok(())
+    }
+
+    /// Complete a batch only after both plaintext and socket writes drained.
+    fn finish_if_drained(&mut self, socket_drained: bool) -> Option<TxBatchKind> {
+        if socket_drained && self.buf.is_empty() {
+            self.batch.take()
+        } else {
+            None
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.batch = None;
+    }
+}
+
 /// Default idle mux `PING` interval (`client.keepalive_s` overrides it).
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Keepalive intervals a PING may stay unanswered (no byte at all from the
@@ -440,57 +542,46 @@ fn flush_tls_writes(
     Ok(written)
 }
 
-/// Write all of `plain` into the rustls plaintext buffer, flushing ciphertext
-/// to the socket whenever the writer reports `WouldBlock`. The 256 KiB
-/// `set_buffer_limit` is a real cap that can make `writer().write()` return
-/// `WouldBlock` mid-slice even after flushing, at which point we give up and
-/// leave the remainder in the caller's buffer (returning the unconsumed
-/// tail). Callers must keep any unwritten bytes for the next turn; never
-/// treat a partial write as a fatal error.
+/// Write as much of `plain` as possible into the rustls plaintext buffer.
 ///
-/// Returns `Ok(remaining)` where `remaining.is_empty()` means everything was
-/// accepted. Mirrors the server's `write_tls_all` — the client previously
-/// called `writer().write_all(&buf)` directly, which treated any `WouldBlock`
-/// from a full rustls buffer as fatal and killed the session on every
-/// response larger than ~250 KB (the exact symptom reported: connect goes
-/// green, egress returns HttpRequestException, every request fails).
-fn write_tls_all<'a>(
+/// A short result is normal when the socket or rustls's 256 KiB buffer is
+/// full. The caller must retain the unaccepted suffix and retry it; rebuilding
+/// the original frame or batch would duplicate the accepted prefix. The final
+/// socket flush is deliberately left to the caller so a batch is confirmed
+/// only after its ciphertext has actually reached the socket.
+fn write_tls_prefix(
     stream: &mut aetherlink_core::tls::ClientTlsStream,
-    mut plain: &'a [u8],
+    plain: &[u8],
     stalled_since: &mut Option<Instant>,
-) -> std::io::Result<&'a [u8]> {
-    use std::io::{Error, ErrorKind};
-    while !plain.is_empty() {
+) -> std::io::Result<usize> {
+    use std::io::ErrorKind;
+    let mut written = 0usize;
+    while written < plain.len() {
         flush_tls_writes(stream, stalled_since)?;
         if stream.conn.wants_write() {
-            // Still have ciphertext to flush but kernel buffer is full; we
-            // cannot push more plaintext yet. Return what's left.
-            return Ok(plain);
+            return Ok(written);
         }
-        match stream.conn.writer().write(plain) {
+        match stream.conn.writer().write(&plain[written..]) {
             Ok(0) => {
-                return Err(Error::new(
-                    ErrorKind::WriteZero,
-                    "tls writer returned 0 after flush",
-                ));
+                // rustls reports a full internal buffer with `Ok(0)`, rather
+                // than `WouldBlock`. Keep the unaccepted suffix and retry on
+                // the next pump turn instead of killing an otherwise healthy
+                // session. The caller consumes only the prefix accepted above.
+                return Ok(written);
             }
-            Ok(n) => plain = &plain[n..],
+            Ok(n) => written += n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                // 256 KiB plaintext buffer full; try flushing once and if the
-                // writer still won't accept more, return what's left.
+                // Flush once, then yield. The persistent caller buffer will
+                // retry the same suffix on the next turn; this also prevents
+                // a spin if rustls keeps returning WouldBlock.
                 flush_tls_writes(stream, stalled_since)?;
-                if stream.conn.wants_write() {
-                    return Ok(plain);
-                }
-                // If buffer drained, loop back and write more.
-                continue;
+                return Ok(written);
             }
             Err(e) => return Err(e),
         }
     }
-    let _ = flush_tls_writes(stream, stalled_since);
-    Ok(plain)
+    Ok(written)
 }
 
 /// Spawn the non-blocking full-duplex pump inside an established TLS session.
@@ -603,7 +694,7 @@ where
             router,
         );
         let mut outbox: VecDeque<SealedFrame> = VecDeque::with_capacity(TLS_OUTBOX_MAX);
-        let mut tx_buf = BytesMut::with_capacity(TLS_BATCH_BYTES + 2048);
+        let mut tx_state = TlsTxState::new();
         let mut rx_buf = BytesMut::with_capacity(65536);
         let mut write_stalled_since: Option<Instant> = None;
         let mut rx_partial_since: Option<Instant> = None;
@@ -671,127 +762,81 @@ where
                     }
                 }
 
-                // 3. Write queued frames into TLS 1.3 records, coalescing up to
-                //    TLS_BATCH_BYTES per call. Frames are popped from `outbox`
-                //    ONLY after they are fully accepted by the rustls plaintext
-                //    writer; a `WouldBlock` mid-batch (256 KiB rustls buffer full,
-                //    or kernel send buffer full) leaves any partially-processed
-                //    frame reconstructed and requeued, never lost.
-                //
-                //    The previous code called `writer().write_all()` directly
-                //    which treated any `WouldBlock` from rustls as fatal. That
-                //    killed the pump the moment an HTTP response exceeded ~250
-                //    KiB (the exact symptom the user reported: connect goes
-                //    green, egress returns HttpRequestException, every request
-                //    fails because TCP FINs and reply bytes never made it to the
-                //    socket and the peer timed out).
-                let mut sent_frames: usize = 0;
-                for _ in 0..64 {
-                    match flush_tls_writes(&mut stream, &mut write_stalled_since) {
-                        Ok(n) if n > 0 => progressed = true,
-                        Err(e) => break 'pump format!("tls socket write failed: {e}"),
-                        _ => {}
-                    }
-                    if stream.conn.wants_write() || outbox.is_empty() {
-                        break;
-                    }
-                    tx_buf.clear();
-                    let mut frames_in_batch = 0usize;
-                    // Peek frames, building a wire batch without popping yet.
-                    for f in outbox.iter().take(TLS_BATCH_FRAMES) {
-                        let wire_len = FRAME_HEADER_SIZE + f.ciphertext.len();
-                        if frames_in_batch > 0 && tx_buf.len() + wire_len > TLS_BATCH_BYTES {
-                            break;
-                        }
-                        f.header.encode(&mut tx_buf);
-                        tx_buf.extend_from_slice(&f.ciphertext);
-                        frames_in_batch += 1;
-                    }
-                    if frames_in_batch == 0 {
-                        break;
-                    }
-                    // Write the batch with WouldBlock-aware writer; remaining
-                    // holds any bytes rustls would not accept.
-                    let remaining =
-                        match write_tls_all(&mut stream, &tx_buf, &mut write_stalled_since) {
-                            Ok(r) => r,
-                            Err(e) => break 'pump format!("tls plaintext writer failed: {e}"),
-                        };
-                    let accepted_bytes = tx_buf.len() - remaining.len();
-                    // Pop frames whose full wire bytes were accepted, by
-                    // walking the original batch and counting frames whose
-                    // header+ciphertext fit inside accepted_bytes.
-                    let mut accepted_frames = 0usize;
-                    let mut acc = 0usize;
-                    for _ in 0..frames_in_batch {
-                        let Some(f) = outbox.front() else { break };
-                        let w = FRAME_HEADER_SIZE + f.ciphertext.len();
-                        if acc + w > accepted_bytes {
-                            break;
-                        }
-                        acc += w;
-                        outbox.pop_front();
-                        accepted_frames += 1;
-                    }
-                    if accepted_frames == 0 {
-                        // Nothing could be accepted even after flushing —
-                        // kernel buffer is full; yield to reads.
-                        break;
-                    }
-                    sent_frames += accepted_frames;
-                    last_tx = Instant::now();
-                    progressed = true;
-                    if accepted_frames < frames_in_batch {
-                        // Partial batch: stop writing, drain ciphertext below.
-                        break;
-                    }
-                }
-                if sent_frames > 0 {
-                    let write_res = flush_tls_writes(&mut stream, &mut write_stalled_since);
-                    match tun.lock() {
-                        Ok(mut guard) => {
-                            pump.frames_written(sent_frames);
-                            pump.flush_acks(&mut *guard);
-                        }
-                        Err(_) => {
-                            record_exit("tun mutex poisoned".to_string());
-                            break 'session;
-                        }
-                    }
-                    if let Err(e) = write_res {
-                        break 'pump format!("tls socket write failed: {e}");
+                // 3. Build and write one outbound batch at a time. `tx_state`
+                //    always owns only the unaccepted suffix of that batch;
+                //    frames stay in `outbox` until their complete ciphertext
+                //    has been flushed to the socket. This is what makes a
+                //    WouldBlock in the middle of a frame safe to retry.
+                if !tx_state.is_active() && !stream.conn.wants_write() {
+                    if !outbox.is_empty() {
+                        tx_state.start_frames(&outbox);
+                    } else if last_tx.elapsed() >= keepalive {
+                        tx_state.start_keepalive();
                     }
                 }
 
-                // 4. Periodic idle keepalive so NATs and middleboxes keep state warm.
-                //    Includes a 16-byte zero body so older servers that read non-empty
-                //    frame bodies directly do not misread `read(&mut []) -> Ok(0)` as EOF.
-                if !stream.conn.wants_write() && outbox.is_empty() && last_tx.elapsed() >= keepalive
+                if tx_state.is_active()
+                    && !tx_state.plain().is_empty()
+                    && !stream.conn.wants_write()
                 {
-                    tx_buf.clear();
-                    // Keepalive PING has an empty, unsealed body: generation
-                    // is not a nonce input here, 0 is correct.
-                    FrameHeader {
-                        length: 16,
-                        frame_type: FrameType::Ping,
-                        flags: 0,
-                        stream_id: 0,
-                        sequence: 0,
-                        generation: 0,
+                    let accepted = match write_tls_prefix(
+                        &mut stream,
+                        tx_state.plain(),
+                        &mut write_stalled_since,
+                    ) {
+                        Ok(n) => n,
+                        Err(e) => break 'pump format!("tls plaintext writer failed: {e}"),
+                    };
+                    if let Err(e) = tx_state.consume(accepted) {
+                        break 'pump format!("tls plaintext writer failed: {e}");
                     }
-                    .encode(&mut tx_buf);
-                    tx_buf.extend_from_slice(&[0u8; 16]);
-                    // Use the WouldBlock-aware writer (a full send buffer at
-                    // idle would otherwise kill the session for no reason).
-                    match write_tls_all(&mut stream, &tx_buf, &mut write_stalled_since) {
-                        // Any successful return proves the keepalive left in
-                        // full: `write_tls_all` only returns on an empty
-                        // remainder or a WouldBlock, and WouldBlock is Err.
-                        Ok(_) => {
+                    if accepted > 0 {
+                        progressed = true;
+                    }
+                    if tx_state.plain().is_empty() {
+                        // Do not confirm the batch while rustls still owns
+                        // ciphertext that could not be written to the socket.
+                        match flush_tls_writes(&mut stream, &mut write_stalled_since) {
+                            Ok(_) => {}
+                            Err(e) => break 'pump format!("tls socket write failed: {e}"),
+                        }
+                    }
+                }
+
+                // A short plaintext write is not delivery. Only a drained
+                // rustls buffer completes the batch and releases its frames,
+                // ACKs, or keepalive state. `wants_write()` covers ciphertext,
+                // but not plaintext buffered while the handshake is still in
+                // progress, so do not confirm a batch in that state either.
+                let socket_drained = !stream.conn.wants_write() && !stream.conn.is_handshaking();
+                if let Some(batch) = tx_state.finish_if_drained(socket_drained) {
+                    match batch {
+                        TxBatchKind::Frames(frame_count) => {
+                            if outbox.len() < frame_count {
+                                record_exit("outbox lost frames during TLS write".to_string());
+                                break 'session;
+                            }
+                            match tun.lock() {
+                                Ok(mut guard) => {
+                                    for _ in 0..frame_count {
+                                        outbox.pop_front();
+                                    }
+                                    pump.frames_written(frame_count);
+                                    pump.flush_acks(&mut *guard);
+                                }
+                                Err(_) => {
+                                    record_exit("tun mutex poisoned".to_string());
+                                    break 'session;
+                                }
+                            }
+                            last_tx = Instant::now();
+                            progressed = true;
+                        }
+                        TxBatchKind::Keepalive => {
                             last_tx = Instant::now();
                             liveness.ping_sent(last_tx);
+                            progressed = true;
                         }
-                        Err(e) => break 'pump format!("tls keepalive write failed: {e}"),
                     }
                 }
 
@@ -971,7 +1016,7 @@ where
                             *slot = Some(cloned_sock);
                         }
                         outbox.clear();
-                        tx_buf.clear();
+                        tx_state.clear();
                         rx_buf.clear();
                         write_stalled_since = None;
                         rx_partial_since = None;
@@ -1088,6 +1133,81 @@ mod read_tests {
         let (h, ct) = read_sealed(&mut r).expect("frame assembles");
         assert_eq!(h.stream_id, 7);
         assert_eq!(ct, b"ABC");
+    }
+}
+
+#[cfg(test)]
+mod tls_tx_state_tests {
+    use super::*;
+
+    fn sealed(payload: &[u8], stream_id: u16) -> SealedFrame {
+        SealedFrame {
+            header: FrameHeader {
+                length: payload.len() as u32,
+                frame_type: FrameType::Data,
+                flags: 0,
+                stream_id,
+                sequence: 0,
+                generation: 0,
+            },
+            ciphertext: payload.to_vec(),
+        }
+    }
+
+    fn accept_prefix(state: &mut TlsTxState, written: &mut Vec<u8>, count: usize) {
+        let count = count.min(state.plain().len());
+        written.extend_from_slice(&state.plain()[..count]);
+        state.consume(count).expect("valid accepted prefix");
+    }
+
+    #[test]
+    fn partial_frame_batch_replays_only_the_unaccepted_suffix() {
+        let outbox = VecDeque::from(vec![sealed(b"alpha", 1), sealed(b"beta", 2)]);
+        let mut state = TlsTxState::new();
+        state.start_frames(&outbox);
+        let expected = state.plain().to_vec();
+        let mut written = Vec::new();
+
+        // A new TUN turn must not rebuild the batch while its suffix is pending.
+        state.start_frames(&outbox);
+        assert_eq!(state.plain(), expected.as_slice());
+
+        // Split inside a header, inside a frame body, and across a frame
+        // boundary. The accepted bytes must equal the original stream once.
+        for chunk in [3, FRAME_HEADER_SIZE + 1, 5] {
+            accept_prefix(&mut state, &mut written, chunk);
+            assert_eq!(outbox.len(), 2, "partial writes must not pop frames");
+            assert_eq!(state.finish_if_drained(true), None);
+        }
+
+        let remaining = state.plain().len();
+        accept_prefix(&mut state, &mut written, remaining);
+        assert!(state.plain().is_empty());
+        assert_eq!(written.as_slice(), expected.as_slice());
+        assert_eq!(state.finish_if_drained(false), None);
+        assert_eq!(state.finish_if_drained(true), Some(TxBatchKind::Frames(2)));
+        assert_eq!(state.finish_if_drained(true), None);
+    }
+
+    #[test]
+    fn partial_keepalive_is_not_confirmed_or_duplicated() {
+        let mut state = TlsTxState::new();
+        state.start_keepalive();
+        let expected = state.plain().to_vec();
+        let mut written = Vec::new();
+
+        accept_prefix(&mut state, &mut written, FRAME_HEADER_SIZE + 4);
+        assert!(!state.plain().is_empty());
+        assert_eq!(state.finish_if_drained(true), None);
+        assert_eq!(written.as_slice(), &expected[..FRAME_HEADER_SIZE + 4]);
+
+        let remaining = state.plain().len();
+        accept_prefix(&mut state, &mut written, remaining);
+        assert!(state.plain().is_empty());
+        assert_eq!(written.as_slice(), expected.as_slice());
+        assert_eq!(state.finish_if_drained(false), None);
+        assert_eq!(state.finish_if_drained(true), Some(TxBatchKind::Keepalive));
+        assert_eq!(state.finish_if_drained(true), None);
     }
 }
 
