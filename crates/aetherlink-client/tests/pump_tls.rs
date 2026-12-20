@@ -402,6 +402,8 @@ fn bulk_send_does_not_wait_for_replies() {
 
 #[test]
 fn full_duplex_upload_and_download_burst_completes_intact() {
+    const UPLOAD_SEGMENTS: usize = 200;
+
     let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
     let chain = vec![rustls::pki_types::CertificateDer::from(
         key.cert.der().to_vec(),
@@ -412,8 +414,12 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let cache = NonceCache::new();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         let (sock, _) = listener.accept().expect("accept");
+        socket2::SockRef::from(&sock)
+            .set_recv_buffer_size(4096)
+            .expect("small server receive buffer");
         let mut stream = aetherlink_core::tls::accept_tls(sock, &server_cfg).expect("server tls");
         let mut sess = aetherlink_core::session::handshake_server(&mut stream, PSK, &cache)
             .expect("server hs");
@@ -427,7 +433,14 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
         sess.mux
             .register_inbound(tcp.id, &tcp.addr, tcp.port, false)
             .expect("register");
+        release_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("client queued upload");
+        // Give the client time to fill its small socket and rustls buffers
+        // before the server starts reading, exercising short TLS writes.
+        std::thread::sleep(Duration::from_millis(500));
         let mut uploaded = Vec::new();
+        let mut expected_chunk = 0u8;
         loop {
             let (h, c) = read_one(&mut stream);
             let pt = sess
@@ -437,8 +450,15 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
             if pt.is_empty() {
                 break;
             }
+            assert_eq!(pt.len(), 1360, "upload chunk size changed");
+            assert!(
+                pt.iter().all(|byte| *byte == expected_chunk),
+                "upload payload was lost, duplicated, or reordered"
+            );
+            expected_chunk = expected_chunk.wrapping_add(1);
             uploaded.extend_from_slice(&pt);
         }
+        assert_eq!(expected_chunk as usize, UPLOAD_SEGMENTS);
         // Answer with exact byte count + large payload + clean close!
         let mut reply = (uploaded.len() as u64).to_be_bytes().to_vec();
         reply.extend_from_slice(&vec![0xA5u8; 8192]);
@@ -478,7 +498,19 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
         Some(Arc::new(AcceptAll)),
     )
     .expect("connect");
-    let mut handle = spawn_pump_tls(Arc::clone(&tun), tunnel, PAD).expect("spawn");
+    socket2::SockRef::from(&tunnel.stream.sock)
+        .set_send_buffer_size(4096)
+        .expect("small client send buffer");
+    let mut handle = aetherlink_client::threads::spawn_pump_tls_with(
+        Arc::clone(&tun),
+        tunnel,
+        aetherlink_client::threads::TlsPumpOptions {
+            pad: PAD,
+            keepalive: Duration::from_secs(60),
+        },
+        None::<aetherlink_client::threads::NoReconnect>,
+    )
+    .expect("spawn");
 
     let iss = loop {
         {
@@ -494,8 +526,8 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
         std::thread::sleep(Duration::from_millis(5));
     };
 
-    // Push 128 x 1360B upload segments + trailing FIN in a burst.
-    let seg_body = vec![0x3Cu8; 1360];
+    // Push enough 1360B segments to exceed rustls's 256 KiB buffer, followed
+    // by FIN. The small socket buffer forces short writes.
     {
         let mut guard = tun.lock().expect("lock");
         guard.outbound.clear();
@@ -512,7 +544,8 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
             &[],
         ));
         let mut seq = 10_001u32;
-        for _ in 0..128 {
+        for i in 0..UPLOAD_SEGMENTS {
+            let body = vec![i as u8; 1360];
             guard.inbound.push_back(build_tcp_packet(
                 CLIENT_IP,
                 DST,
@@ -523,7 +556,7 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
                 true,
                 seq,
                 iss.wrapping_add(1),
-                &seg_body,
+                &body,
             ));
             seq = seq.wrapping_add(1360);
         }
@@ -545,7 +578,8 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
             ));
     }
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let _ = release_tx.send(());
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut rx_payload = Vec::new();
     loop {
         {
@@ -573,10 +607,10 @@ fn full_duplex_upload_and_download_burst_completes_intact() {
     }
     handle.stop();
     let total_uploaded = server.join().expect("server thread");
-    assert_eq!(total_uploaded, 128 * 1360);
+    assert_eq!(total_uploaded, UPLOAD_SEGMENTS * 1360);
     assert_eq!(rx_payload.len(), 8 + 8192);
     let echoed_len = u64::from_be_bytes(rx_payload[..8].try_into().expect("8B"));
-    assert_eq!(echoed_len, (128 * 1360) as u64);
+    assert_eq!(echoed_len, (UPLOAD_SEGMENTS * 1360) as u64);
 }
 
 #[test]
