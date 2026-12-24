@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aetherlink_crypto::auth::NonceCache;
-use aetherlink_server::accept::{pending_handshakes, serve_connection, ServerCtx, MAX_PENDING_PER_IP};
+use aetherlink_server::accept::{
+    pending_handshakes, serve_connection, ServerCtx, MAX_PENDING_PER_IP,
+};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
@@ -69,10 +71,10 @@ fn tls_pair() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
     let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("rcgen");
     let chain = vec![CertificateDer::from(key.cert.der().to_vec())];
     let key_der = key.key_pair.serialize_der();
-    let server = Arc::new(aetherlink_core::tls::server_config(chain, &key_der).expect("server cfg"));
-    let client = Arc::new(
-        aetherlink_core::tls::client_config(Arc::new(AcceptAll)).expect("client cfg"),
-    );
+    let server =
+        Arc::new(aetherlink_core::tls::server_config(chain, &key_der).expect("server cfg"));
+    let client =
+        Arc::new(aetherlink_core::tls::client_config(Arc::new(AcceptAll)).expect("client cfg"));
     (server, client)
 }
 
@@ -107,15 +109,15 @@ fn one_ip_cannot_hog_every_pending_handshake() {
     let ctx = Arc::new(ctx_with(512));
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
-        loop {
-            let Ok((sock, _)) = listener.accept() else { break };
-            let ctx = Arc::clone(&ctx);
-            std::thread::spawn(move || {
-                let mut routes = HashMap::new();
-                let _ = serve_connection(sock, &ctx, &mut routes);
-            });
-        }
+    std::thread::spawn(move || loop {
+        let Ok((sock, _)) = listener.accept() else {
+            break;
+        };
+        let ctx = Arc::clone(&ctx);
+        std::thread::spawn(move || {
+            let mut routes = HashMap::new();
+            let _ = serve_connection(sock, &ctx, &mut routes);
+        });
     });
 
     let ip: IpAddr = "127.0.0.1".parse().expect("ip");

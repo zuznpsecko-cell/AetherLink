@@ -62,15 +62,15 @@ fn slow_client_hello_hits_the_overall_handshake_deadline() {
     let server = std::thread::spawn(move || {
         let (sock, _) = listener.accept().expect("accept");
         let started = Instant::now();
-        let outcome =
-            tls::accept_tls_with_timeout(sock, &server_cfg, Duration::from_millis(700));
+        let outcome = tls::accept_tls_with_timeout(sock, &server_cfg, Duration::from_millis(700));
         (outcome, started.elapsed())
     });
 
     // When: a TLS record header claiming 512 payload bytes, then one byte
     // every 150 ms until the server gives up or three seconds pass.
     let mut sock = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    sock.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    sock.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
     sock.write_all(&[0x16, 0x03, 0x01, 0x02, 0x00])
         .expect("record header");
     let trickle = Instant::now();

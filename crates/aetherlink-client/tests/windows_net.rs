@@ -7,10 +7,10 @@
 use std::net::Ipv4Addr;
 
 use aetherlink_client::platform::windows::{
-    dns_add_args, dns_dhcp_args, dns_restore_args, dns_set_args, iface_admin_args, iface_metric_args,
-    iface_name_in, parse_dns_via_dhcp, parse_ipconfig, parse_route_print, prefix_to_mask,
-    route_add_args, route_add_if_args, route_delete_args, route_delete_if_args, tun_addr_args,
-    TUN_IFACE_METRIC,
+    dns_add_args, dns_dhcp_args, dns_restore_args, dns_set_args, iface_admin_args,
+    iface_metric_args, iface_name_in, parse_dns_via_dhcp, parse_ipconfig, parse_route_print,
+    prefix_to_mask, route_add_args, route_add_if_args, route_delete_args, route_delete_if_args,
+    tun_addr_args, TUN_IFACE_METRIC,
 };
 
 const ROUTE_PRINT: &str = "\

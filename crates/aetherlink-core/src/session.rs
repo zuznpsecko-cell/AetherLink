@@ -220,67 +220,67 @@ pub fn handshake_server_with_preface(
     // of a fresh timeout per byte.
     let sock = stream.get_ref().try_clone().map_err(CoreError::Io)?;
     let outcome = (|| -> Result<ServerSession> {
-    let mut consumed = UnreadPostProcessor::new(stream, consumed);
-    if psk.is_empty() {
-        return Err(CoreError::AuthError("empty psk".to_string()));
-    }
-    let mut version = [0u8; 1];
-    read_exact_until(&mut consumed, &mut version, deadline, &sock)?;
-    if version[0] != PROTOCOL_VERSION {
-        return Err(CoreError::SessionError(format!(
-            "bad preface version {}",
-            version[0]
-        )));
-    }
-    let mut hb = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
-    read_exact_until(&mut consumed, &mut hb, deadline, &sock)?;
-    let mut hbuf = BytesMut::from(&hb[..]);
-    let header = FrameHeader::decode(&mut hbuf)?;
-    if header.frame_type != FrameType::Auth {
-        return Err(CoreError::SessionError("expected AUTH frame".to_string()));
-    }
-    // Pre-auth allocation guard: the AUTH body is a fixed 64 bytes, so a
-    // header claiming more is either a bug or an attempt to make the server
-    // reserve memory before proving anything. Check, then allocate.
-    let declared = header.length as usize;
-    if declared != AUTH_FRAME_LEN {
-        // `limit == 0` marks "not an upper bound, an exact size", so the error
-        // reads correctly for both the oversized and the truncated case.
-        return Err(CoreError::FrameTooLarge { declared, limit: 0 });
-    }
-    let mut body = vec![0u8; declared];
-    read_exact_until(&mut consumed, &mut body, deadline, &sock)?;
-    let frame = Frame::deserialize_payload(
-        FrameType::Auth,
-        &body,
-        header.stream_id,
-        header.sequence,
-        header.flags,
-    )?;
-    let (client_nonce, token) = match frame.payload {
-        FramePayload::Auth {
-            client_nonce,
-            token,
-        } => (client_nonce, token),
-        _ => return Err(CoreError::SessionError("expected AUTH payload".to_string())),
-    };
-    auth::verify_auth_token(psk, &client_nonce, &token)
-        .map_err(|_| CoreError::AuthError("bad token".to_string()))?;
-    cache
-        .check_and_insert(client_nonce)
-        .map_err(|_| CoreError::AuthError("nonce replay".to_string()))?;
+        let mut consumed = UnreadPostProcessor::new(stream, consumed);
+        if psk.is_empty() {
+            return Err(CoreError::AuthError("empty psk".to_string()));
+        }
+        let mut version = [0u8; 1];
+        read_exact_until(&mut consumed, &mut version, deadline, &sock)?;
+        if version[0] != PROTOCOL_VERSION {
+            return Err(CoreError::SessionError(format!(
+                "bad preface version {}",
+                version[0]
+            )));
+        }
+        let mut hb = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
+        read_exact_until(&mut consumed, &mut hb, deadline, &sock)?;
+        let mut hbuf = BytesMut::from(&hb[..]);
+        let header = FrameHeader::decode(&mut hbuf)?;
+        if header.frame_type != FrameType::Auth {
+            return Err(CoreError::SessionError("expected AUTH frame".to_string()));
+        }
+        // Pre-auth allocation guard: the AUTH body is a fixed 64 bytes, so a
+        // header claiming more is either a bug or an attempt to make the server
+        // reserve memory before proving anything. Check, then allocate.
+        let declared = header.length as usize;
+        if declared != AUTH_FRAME_LEN {
+            // `limit == 0` marks "not an upper bound, an exact size", so the error
+            // reads correctly for both the oversized and the truncated case.
+            return Err(CoreError::FrameTooLarge { declared, limit: 0 });
+        }
+        let mut body = vec![0u8; declared];
+        read_exact_until(&mut consumed, &mut body, deadline, &sock)?;
+        let frame = Frame::deserialize_payload(
+            FrameType::Auth,
+            &body,
+            header.stream_id,
+            header.sequence,
+            header.flags,
+        )?;
+        let (client_nonce, token) = match frame.payload {
+            FramePayload::Auth {
+                client_nonce,
+                token,
+            } => (client_nonce, token),
+            _ => return Err(CoreError::SessionError("expected AUTH payload".to_string())),
+        };
+        auth::verify_auth_token(psk, &client_nonce, &token)
+            .map_err(|_| CoreError::AuthError("bad token".to_string()))?;
+        cache
+            .check_and_insert(client_nonce)
+            .map_err(|_| CoreError::AuthError("nonce replay".to_string()))?;
 
-    let server_nonce = auth::generate_nonce();
-    stream.write_all(&server_nonce)?;
-    stream.write_all(&[AUTH_OK])?;
-    stream.flush()?;
+        let server_nonce = auth::generate_nonce();
+        stream.write_all(&server_nonce)?;
+        stream.write_all(&[AUTH_OK])?;
+        stream.flush()?;
 
-    let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
-    keys.swap();
-    Ok(ServerSession {
-        mux: MuxManager::new(),
-        keys,
-    })
+        let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
+        keys.swap();
+        Ok(ServerSession {
+            mux: MuxManager::new(),
+            keys,
+        })
     })();
     // Hand the socket back with clean timeouts (success or failure): the
     // caller re-arms its own poll pattern afterwards.

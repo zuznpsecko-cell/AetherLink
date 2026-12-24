@@ -43,8 +43,7 @@ fn run_openssl(dir: &Path, args: &[String]) {
 /// through `pkcs8 -topk8` to keep the promised encoding).
 fn generate(dir: &Path, cn: &str, extra: &[&str]) -> (Vec<u8>, Vec<u8>) {
     let mut args: Vec<String> = vec![
-        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-        "-keyout", "key.pem", "-out", "cert.pem",
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem", "-out", "cert.pem",
         "-days", "825", "-subj",
     ]
     .iter()
@@ -58,23 +57,17 @@ fn generate(dir: &Path, cn: &str, extra: &[&str]) -> (Vec<u8>, Vec<u8>) {
     run_openssl(dir, &args);
     run_openssl(
         dir,
-        &["x509", "-in", "cert.pem", "-outform", "DER", "-out", "cert.der"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>(),
+        &[
+            "x509", "-in", "cert.pem", "-outform", "DER", "-out", "cert.der",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>(),
     );
     run_openssl(
         dir,
         &[
-            "pkcs8",
-            "-topk8",
-            "-nocrypt",
-            "-in",
-            "key.pem",
-            "-outform",
-            "DER",
-            "-out",
-            "key.der",
+            "pkcs8", "-topk8", "-nocrypt", "-in", "key.pem", "-outform", "DER", "-out", "key.der",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -156,10 +149,7 @@ fn installer_flags_handshake_with_rustls() {
         eprintln!("skip: openssl not available");
         return;
     }
-    let dir = std::env::temp_dir().join(format!(
-        "aetherlink-leaf-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("aetherlink-leaf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -193,10 +183,7 @@ fn old_flags_without_leaf_extensions_are_rejected() {
         eprintln!("skip: openssl not available");
         return;
     }
-    let dir = std::env::temp_dir().join(format!(
-        "aetherlink-oldleaf-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("aetherlink-oldleaf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
 

@@ -540,7 +540,9 @@ pub fn read_dns_via_dhcp() -> Result<bool> {
         ],
     )?;
     if !out.status.success() {
-        return Err(ClientError::PlatformError("netsh dnsservers failed".to_string()));
+        return Err(ClientError::PlatformError(
+            "netsh dnsservers failed".to_string(),
+        ));
     }
     Ok(parse_dns_via_dhcp(&decode_cmd_output(&out.stdout)))
 }
