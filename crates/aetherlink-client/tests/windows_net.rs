@@ -435,6 +435,34 @@ fn ipv6_firewall_rule_is_owned_verified_and_removed() {
     // Unblock must prove the firewall is reachable before claiming success.
     assert!(remove.contains("Get-NetFirewallProfile"));
     assert!(add.contains("-NoLogo"));
+    // A rule that is already gone (or was never created) is a success, and
+    // only that: every other lookup or removal failure is rethrown.
+    assert!(remove.contains("-ne 'ObjectNotFound') { throw }"));
+}
+
+#[test]
+#[cfg(windows)]
+fn live_ipv6_unblock_succeeds_without_the_rule() {
+    // Given: the teardown script on real Windows, pointed at a rule name that
+    // cannot exist, so the test never touches the rule of a live tunnel.
+    let args: Vec<String> = aetherlink_client::platform::windows::ipv6_unblock_args()
+        .into_iter()
+        .map(|arg| arg.replace("AetherLink-Block-IPv6", "AetherLink-Test-No-Such-Rule"))
+        .collect();
+    assert!(args
+        .iter()
+        .any(|arg| arg.contains("AetherLink-Test-No-Such-Rule")));
+    // When: it runs -> Then: a missing rule is not a failure. It used to be,
+    // which left the crash journal in place after a refused connect.
+    let out = std::process::Command::new("powershell.exe")
+        .args(&args)
+        .output()
+        .expect("run powershell.exe");
+    assert!(
+        out.status.success(),
+        "unblock failed without a rule: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

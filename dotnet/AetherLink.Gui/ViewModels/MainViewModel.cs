@@ -47,6 +47,10 @@ public partial class MainViewModel : ViewModelBase
     // wintun_dll_path, include_private_lan_direct, default_action) across Save.
     private Models.GuiClientConfig _config = new();
 
+    // Set while the config file exists but could not be read. The book is empty
+    // then, not the file: saving would erase every profile and PSK in it.
+    private string? _configLoadError;
+
     [ObservableProperty]
     public partial string StatusText { get; set; } = "Down";
 
@@ -235,6 +239,13 @@ public partial class MainViewModel : ViewModelBase
         }
 
         LastError = "";
+        if (_configLoadError is not null)
+        {
+            // The core reads the raw file, which is the unreadable one.
+            LastError = _configLoadError;
+            return;
+        }
+
         var endpointError = _book.Validate();
         if (endpointError is not null)
         {
@@ -509,6 +520,12 @@ public partial class MainViewModel : ViewModelBase
             return "wait for the tunnel operation to finish";
         }
 
+        if (_configLoadError is not null)
+        {
+            // Not "imported": there is nowhere to keep the profile.
+            return _configLoadError;
+        }
+
         try
         {
             var data = Services.ProfileFile.Read(path);
@@ -707,6 +724,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var cfg = Services.ConfigService.Load(ConfigPath);
+            _configLoadError = null;
             _config = cfg;
             _loading = true;
             try
@@ -741,12 +759,20 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
-            LastError = $"config load: {ex.Message}";
+            _configLoadError = $"config load: {ex.Message} — nothing will be saved over the file; "
+                + $"fix or move {ConfigPath} and restart the app";
+            LastError = _configLoadError;
         }
     }
 
     public void SaveConfig()
     {
+        if (_configLoadError is not null)
+        {
+            LastError = _configLoadError;
+            return;
+        }
+
         try
         {
             _config.Client.Endpoints = _book.Items.ToList();

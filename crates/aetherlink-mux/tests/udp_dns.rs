@@ -29,6 +29,24 @@ fn udp_open_enforces_max_flows() {
 }
 
 #[test]
+fn a_full_table_gives_up_the_udp_flow_silent_the_longest() {
+    let mut m = MuxManager::with_max(3);
+    m.open_tcp("93.184.216.34", 443).unwrap();
+    let first = m.open_udp("1.1.1.1", 53).unwrap();
+    assert_eq!(m.make_room(), None, "there is room");
+    let second = m.open_udp("8.8.8.8", 53).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    m.seal_datagram(&[7u8; 32], first, b"again", 128).unwrap();
+    // The first flow is older, but the second one has been silent longer.
+    assert_eq!(m.make_room(), Some(second));
+    assert!(m.is_open(first) && !m.is_open(second));
+    m.open_tcp("93.184.216.34", 443).unwrap();
+    assert_eq!(m.make_room(), Some(first));
+    m.open_tcp("93.184.216.34", 443).unwrap();
+    assert_eq!(m.make_room(), None, "TCP streams end by themselves");
+}
+
+#[test]
 fn udp_datagram_roundtrip_with_crypto() {
     // Given: open flow + traffic key/nonce base
     let mut m = MuxManager::new();

@@ -13,6 +13,7 @@ if [ -x "$PREFIX/client/AetherLink.Client" ]; then
 fi
 systemctl disable --now aetherlink-server 2>/dev/null || true
 rm -f /etc/systemd/system/aetherlink-server.service
+rm -f /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
 systemctl daemon-reload 2>/dev/null || true
 rm -rf "$PREFIX" "$STATE_DIR" "$CACHE_DIR"
 

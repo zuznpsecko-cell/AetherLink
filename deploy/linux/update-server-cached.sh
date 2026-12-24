@@ -164,6 +164,13 @@ chmod 0755 "$PREFIX/server/AetherLink.Server"
 install -d "$PREFIX/server/fallback"
 cp -a deploy/linux/fallback/. "$PREFIX/server/fallback/"
 chmod -R a+rX "$PREFIX/server/fallback"
+# certbot renews a Let's Encrypt certificate behind the server's back; the hook
+# restarts the server so that it loads the new one. Servers installed before
+# the hook existed get it here.
+if grep -qE '^[[:space:]]*tls_cert:.*/etc/letsencrypt/live/' "$PREFIX/server.yaml" 2>/dev/null; then
+  install -D -m 0755 deploy/linux/certbot-deploy-hook.sh \
+    /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
+fi
 
 echo "==> [5/5] Start + verify..."
 systemctl start "$UNIT"

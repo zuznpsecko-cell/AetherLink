@@ -474,6 +474,15 @@ The layout lives once in `aetherlink_protocol::build_nonce`; the mux wraps it.
 - `protocol/tests/golden.rs`: pinned v2 header bytes and nonce layout; a nonce
   from another generation cannot open the frame.
 
+### Amendment (2026-12-22): the server takes the generation from the OPEN
+
+Both sides counted `last + 1` on their own. An OPEN the server skips (blocked
+target, full table) counts for the client only, so from then on every frame of
+that id was refused as stale: the desync alternative 1 warns about. The number
+already travels in the OPEN header, so the server now registers the id with it
+(`MuxManager::register_inbound_at`). It has to be newer than every earlier one
+of the id, otherwise replies would repeat nonces. Nothing changes on the wire.
+
 ---
 
 ## DEC-015: Server resilience — unwind, pre-auth bounds, connection cap
@@ -1453,3 +1462,110 @@ which rustls keeps in its own read buffer, is read by `tunnel_loop` exactly as
 before. `server/tests/{static_site_http,bind_serve,accept_loop}.rs` drive the
 plain browser shape (TLS + `GET`, no AUTH) and the AUTH-shaped probe, so a
 refactor cannot drop the replay silently.
+
+---
+
+## DEC-028: The client delivers downloads like a TCP sender and tells the server how much to send
+
+**Date:** 2026-12-22
+**Status:** Accepted
+
+### Context
+The pump ends the app's TCP connection itself, so only the pump can hold bytes
+back or repeat them. Uploads got that with LIVE_ISSUES §0m, downloads did not:
+`receive_mux` wrote every payload into the TUN at once, whatever room the app's
+window had, never looked at the app's ACKs and never repeated a segment. As soon
+as an app read slower than the tunnel delivered, its socket buffer overflowed,
+the operating system dropped the excess, and the connection hung for good. A
+model of that code at 20 Mbit/s lost a download after a pause of one second. A
+refused TUN write left the same hole.
+
+### Alternatives Considered
+1. **Block the pump until the app reads** — one slow app would stop every flow.
+2. **Pause and resume a stream** — the first version of this decision. After a
+   resume the server sends without a limit until the next pause reaches it, so
+   several slow apps at once overran their queues: at 300 Mbit/s and 25 ms one
+   way, four or five of ten slow downloads were reset.
+3. **Credits for every stream from the start (HTTP/2 style)** — a download whose
+   app keeps up would then depend on the round trip and on a free uplink.
+4. **A complete user-space TCP stack for the app side** — replaces the half that
+   works (handshake, upload window) for the sake of the missing one.
+
+### Decision
+- **A sender per flow** (`client/src/downlink.rs`): keeps the bytes the app has
+  not confirmed and stays inside the app's window. It repeats a segment after a
+  timeout, three duplicate ACKs or a refused TUN write, probes a closed window,
+  and counts the FIN as part of the stream. It outlives the flow: the stream id
+  is free as soon as the server is done, while the app is still reading.
+- **The pump thread stays awake while an ACK is due.** With the window full, the
+  next bytes wait for the app's ACK, and an idle round that slept its 1 ms would
+  give the app one window per sleep: a model with the timing of Windows fell
+  from 800 to 180 Mbit/s. For up to 1 ms after a write the thread looks at the
+  TUN again instead of sleeping.
+- **The app's window is not scaled**, so at most 64 KiB are on their way. For an
+  app on this machine that is no limit. A phone behind the Wi-Fi hotspot gets
+  64 KiB per round trip, about 50 Mbit/s at 10 ms. More would overflow the queue
+  of a slow radio, and without SACK every lost segment costs a round trip: in a
+  model 256 KiB instead of 64 cut a download from 72 to 6 Mbit/s.
+- **Bounded queues.** Every 50 ms the client looks at how far each app is behind:
+  the shortest its queue has been since the last look, so a burst that the app
+  took in at once does not count. An app may be behind by an eighth of what is
+  left of 16 MiB, at least by 64 KiB. Beyond that the stream gets a limit:
+  WINDOW_UPDATE carries how many of its bytes the server may send in all, which
+  is what the app has confirmed plus that share. The server's worker reads no
+  more than that from the target, whose TCP then slows down. The limit moves
+  ahead as the app reads. An app that has read everything while its server is
+  close to the limit is waiting for the limit, so the share doubles until it is
+  no longer in the way.
+- **Mixed versions keep working.** A server without this decision ends the
+  session on WINDOW_UPDATE. Hence the server sets the flag `DATA_FLOW_CONTROL` in
+  its DATA frames, and the client sends WINDOW_UPDATE only after it has seen it.
+  Older clients do not look at the flags. No new frame type, `PROTOCOL_VERSION`
+  stays 2.
+- **A cap on all queues together.** Beyond it the flow with the longest one is
+  reset, so its app sees an error, not a hang. With an older server it is 48 MiB,
+  and one slow download is enough to get there. With a server that obeys it is
+  128 MiB: that leaves room for what is on its way until the server hears of its
+  limits, up to 95 MiB with a hundred slow downloads at 1 Gbit/s and 75 ms one way.
+
+### Consequences
+- One slow app costs the client at most its queue, not the other flows.
+- An app that leaves ten repeats unanswered (a bit over a minute) is reset on
+  both sides.
+- WINDOW_UPDATE travels unsealed inside TLS, like PING and RST.
+- Tests: `client/src/downlink.rs` (sender and limits),
+  `client/tests/client_downlink.rs`, `server/tests/e2e_tunnel.rs` (the server
+  stops exactly at the limit), and `ffi/tests/client_server.rs`, where the real
+  client meets the real server.
+
+---
+
+## DEC-029: A full stream table gives up the UDP flow that was silent the longest
+
+**Date:** 2026-12-22
+**Status:** Accepted
+
+### Context
+A UDP flow has no end, and every DNS query is one. The client forgets a flow
+after 300 s without a datagram, but it never told the server. There the flows
+piled up until all 4096 places of the session were taken, and from then on the
+server refused every OPEN, TCP included. PING was still echoed, so the client
+did not reconnect either: the tunnel looked healthy and opened nothing new.
+
+### Decision
+- The client sends RST for a UDP flow it forgets. Older servers accept it.
+- On both sides an OPEN that finds the table full takes the place of the UDP
+  flow that has been silent the longest (`MuxManager::make_room`). On the server
+  this also covers older clients, which send no RST. TCP streams are never
+  given up: they end by themselves.
+- **No idle timeout on the server.** On Linux and Android the client's clock
+  stands still while the machine sleeps. After a long sleep it would keep using
+  flows the server had timed out, and their datagrams would vanish. A full table
+  is the only reason to drop one.
+
+### Consequences
+- A client with more than 4096 UDP flows in use at the same time loses the
+  quietest ones. It used to lose every new connection.
+- Tests: `mux/tests/udp_dns.rs`, `client/tests/client_downlink.rs`,
+  `server/tests/e2e_tunnel.rs`, and 5000 DNS queries followed by a TCP
+  connection in `ffi/tests/client_server.rs`.

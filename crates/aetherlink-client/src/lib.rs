@@ -8,6 +8,7 @@ pub mod cleanup;
 pub mod config;
 pub mod dns;
 pub mod dns_split;
+mod downlink;
 pub mod hotspot;
 pub mod lifecycle;
 pub mod platform;

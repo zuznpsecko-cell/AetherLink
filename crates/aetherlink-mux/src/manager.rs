@@ -12,9 +12,11 @@
 //! every time it is re-registered after being closed (`open_tcp`/`open_udp`
 //! through `claim_generation`, and [`MuxManager::register_inbound`]), which
 //! makes the nonce strictly monotonic per `(id, direction)` for the whole
-//! session.
+//! session. The opener does the counting: the other side takes the number from
+//! its OPEN frame ([`MuxManager::register_inbound_at`]).
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use aetherlink_crypto::aead::AeadKey;
 use aetherlink_frame::codec::{self, FrameHeader};
@@ -58,6 +60,23 @@ struct Entry {
     /// `(id, direction)` for the whole session, so a recycled id can never
     /// repeat a `(generation, sequence)` pair under one traffic key.
     generation: u32,
+    /// Last frame sealed or opened (see [`MuxManager::make_room`]).
+    last_used: Instant,
+}
+
+impl Entry {
+    fn new(is_udp: bool, addr: &str, port: u16, generation: u32) -> Self {
+        Self {
+            is_udp,
+            addr: addr.to_string(),
+            port,
+            next_seq: 1,
+            max_seen: 0,
+            seen: HashSet::new(),
+            generation,
+            last_used: Instant::now(),
+        }
+    }
 }
 
 /// Session manager: TCP streams + UDP flows.
@@ -74,6 +93,8 @@ pub struct MuxManager {
     /// incarnation at `last_generation[id] + 1`, never at 0. Bounded by the
     /// 16-bit id space, so it cannot outgrow `entries`' possible key set.
     last_generation: HashMap<u16, u32>,
+    /// Flags of every DATA frame sealed here.
+    data_flags: u8,
 }
 
 /// Derive AEAD nonce from (id, generation, seq, type). No allocation.
@@ -156,6 +177,7 @@ impl MuxManager {
             max: 4096,
             entries: HashMap::new(),
             last_generation: HashMap::new(),
+            data_flags: 0,
         }
     }
 
@@ -167,7 +189,14 @@ impl MuxManager {
             max,
             entries: HashMap::new(),
             last_generation: HashMap::new(),
+            data_flags: 0,
         }
+    }
+
+    /// Set the header flags of every DATA frame sealed from now on (the server
+    /// announces [`aetherlink_protocol::DATA_FLOW_CONTROL`]).
+    pub fn set_data_flags(&mut self, flags: u8) {
+        self.data_flags = flags;
     }
 
     /// Override the concurrent stream/flow limit.
@@ -212,18 +241,8 @@ impl MuxManager {
         stream::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))?;
         let id = self.alloc_id()?;
         let generation = self.claim_generation(id)?;
-        self.entries.insert(
-            id,
-            Entry {
-                is_udp: false,
-                addr: addr.to_string(),
-                port,
-                next_seq: 1,
-                max_seen: 0,
-                seen: HashSet::new(),
-                generation,
-            },
-        );
+        self.entries
+            .insert(id, Entry::new(false, addr, port, generation));
         Ok(id)
     }
 
@@ -232,19 +251,29 @@ impl MuxManager {
         flow::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))?;
         let id = self.alloc_id()?;
         let generation = self.claim_generation(id)?;
-        self.entries.insert(
-            id,
-            Entry {
-                is_udp: true,
-                addr: addr.to_string(),
-                port,
-                next_seq: 1,
-                max_seen: 0,
-                seen: HashSet::new(),
-                generation,
-            },
-        );
+        self.entries
+            .insert(id, Entry::new(true, addr, port, generation));
         Ok(id)
+    }
+
+    /// Close the UDP flow that has been silent the longest, if the table is
+    /// full; returns its id so the caller can drop what it keeps for it.
+    ///
+    /// UDP has no end of a flow, so finished ones (one per DNS query) stay in
+    /// the table until they are given up. Without this, `max` of them block
+    /// every new connection, TCP included.
+    pub fn make_room(&mut self) -> Option<u16> {
+        if self.entries.len() < self.max {
+            return None;
+        }
+        let id = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.is_udp)
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(id, _)| *id)?;
+        self.entries.remove(&id);
+        Some(id)
     }
 
     /// Stream/flow open predicate.
@@ -268,28 +297,60 @@ impl MuxManager {
         if self.entries.contains_key(&id) {
             return Ok(());
         }
-        if self.entries.len() >= self.max {
+        self.check_inbound(id, addr, port, is_udp)?;
+        let generation = self.claim_generation(id)?;
+        self.entries
+            .insert(id, Entry::new(is_udp, addr, port, generation));
+        Ok(())
+    }
+
+    /// Register an inbound id with the generation its OPEN frame carries.
+    ///
+    /// The opener counts the incarnations of an id, so this side has to follow
+    /// its number. [`Self::register_inbound`] counts along instead and falls
+    /// behind as soon as one OPEN was skipped (blocked target, full table);
+    /// from then on every frame of that id is refused as stale.
+    ///
+    /// An older incarnation that is still open is replaced.
+    ///
+    /// # Errors
+    /// [`MuxError::StaleGeneration`] unless the generation is newer than every
+    /// earlier one of this id: replies are sealed under it, so a repeated one
+    /// would repeat nonces. Otherwise a bad target or a full table. The table
+    /// is unchanged after an error.
+    pub fn register_inbound_at(
+        &mut self,
+        id: u16,
+        generation: u32,
+        addr: &str,
+        port: u16,
+        is_udp: bool,
+    ) -> Result<()> {
+        let oldest_allowed = next_generation(self.last_generation.get(&id).copied())?;
+        if generation < oldest_allowed {
+            return Err(MuxError::StaleGeneration {
+                stream_id: id,
+                got: generation,
+                expected: oldest_allowed,
+            });
+        }
+        self.check_inbound(id, addr, port, is_udp)?;
+        self.last_generation.insert(id, generation);
+        self.entries
+            .insert(id, Entry::new(is_udp, addr, port, generation));
+        Ok(())
+    }
+
+    /// Room and dial target checks shared by both ways to register an id.
+    fn check_inbound(&self, id: u16, addr: &str, port: u16, is_udp: bool) -> Result<()> {
+        if !self.entries.contains_key(&id) && self.entries.len() >= self.max {
             return Err(MuxError::Internal("too many streams".to_string()));
         }
         if is_udp {
-            flow::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))?;
+            flow::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))
         } else {
-            stream::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))?;
+            stream::validate_target(addr, port).map_err(|e| MuxError::Internal(e.to_string()))
         }
-        let generation = self.claim_generation(id)?;
-        self.entries.insert(
-            id,
-            Entry {
-                is_udp,
-                addr: addr.to_string(),
-                port,
-                next_seq: 1,
-                max_seen: 0,
-                seen: HashSet::new(),
-                generation,
-            },
-        );
-        Ok(())
     }
 
     /// Reserve the next nonce generation for `id`.
@@ -347,6 +408,7 @@ impl MuxManager {
         if entry.is_udp != (frame_type == FrameType::UdpDatagram) {
             return Err(MuxError::StreamClosed(id));
         }
+        entry.last_used = Instant::now();
         let seq = entry.next_seq;
         entry.next_seq = entry.next_seq.wrapping_add(1);
         if entry.next_seq == 0 {
@@ -369,7 +431,7 @@ impl MuxManager {
         let header = FrameHeader {
             length: (wire.len() - FRAME_HEADER_SIZE) as u32,
             frame_type,
-            flags: 0,
+            flags: frame.flags,
             stream_id: id,
             sequence: seq,
             generation,
@@ -398,7 +460,8 @@ impl MuxManager {
                     Ok(e.next_seq)
                 }
             })?;
-        let frame = Frame::data(id, seq, plaintext.to_vec());
+        let mut frame = Frame::data(id, seq, plaintext.to_vec());
+        frame.flags = self.data_flags;
         self.seal(key, id, FrameType::Data, frame, pad_multiple)
     }
 
@@ -652,6 +715,7 @@ impl MuxManager {
         if seq > entry.max_seen {
             entry.max_seen = seq;
         }
+        entry.last_used = Instant::now();
         entry.seen.insert(seq);
         if entry.seen.len() > (REPLAY_WINDOW as usize) * 2 {
             let min_keep = entry.max_seen.saturating_sub(REPLAY_WINDOW);

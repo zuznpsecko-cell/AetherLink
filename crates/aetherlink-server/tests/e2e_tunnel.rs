@@ -12,7 +12,7 @@ use std::time::Duration;
 use aetherlink_crypto::auth::NonceCache;
 
 use aetherlink_frame::codec::FrameHeader;
-use aetherlink_protocol::FrameType;
+use aetherlink_protocol::{FrameType, DATA_FLOW_CONTROL};
 
 use aetherlink_server::accept::{serve_connection, Path, ServerCtx};
 
@@ -2220,5 +2220,232 @@ fn infinite_fast_download_aborted_by_rst_immediately_allows_upload() {
     drop(stream);
     let _ = ul_srv.join();
     let _ = dl_srv.join();
+    server.join().expect("server thread");
+}
+
+/// Tunnel to a server running with `ctx`: client stream, session, server thread.
+fn open_tunnel(
+    ctx: ServerCtx,
+) -> (
+    aetherlink_core::tls::ClientTlsStream,
+    aetherlink_core::session::ClientSession,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let mut routes = HashMap::new();
+        assert_eq!(serve_connection(sock, &ctx, &mut routes), Path::Tunnel);
+    });
+    let mut stream = client_tls(port);
+    stream
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let sess = aetherlink_core::session::handshake_client(&mut stream, PSK, &[0xE7u8; 32])
+        .expect("client hs");
+    (stream, sess, server)
+}
+
+/// Announce the TCP stream `id` and send its first payload.
+fn send_tcp(
+    stream: &mut aetherlink_core::tls::ClientTlsStream,
+    sess: &mut aetherlink_core::session::ClientSession,
+    id: u16,
+    payload: &[u8],
+) {
+    let open = sess
+        .mux
+        .seal_open_tcp(sess.keys.tx_key(), id, 128)
+        .expect("seal open");
+    wire_help::write_frame(stream, &open.header, &open.ciphertext);
+    let data = sess
+        .mux
+        .seal_data(sess.keys.tx_key(), id, payload, 128)
+        .expect("seal data");
+    wire_help::write_frame(stream, &data.header, &data.ciphertext);
+}
+
+/// Announce the UDP flow `id` to the virtual resolver.
+fn send_open_dns(
+    stream: &mut aetherlink_core::tls::ClientTlsStream,
+    sess: &mut aetherlink_core::session::ClientSession,
+    id: u16,
+) {
+    let open = sess
+        .mux
+        .seal_open_udp(sess.keys.tx_key(), id, 128)
+        .expect("seal open");
+    wire_help::write_frame(stream, &open.header, &open.ciphertext);
+}
+
+/// Ask for `blocked.test` over the UDP flow `id`. With that name on the
+/// blocklist the tunnel loop answers by itself, without a network.
+fn assert_dns_answered(
+    stream: &mut aetherlink_core::tls::ClientTlsStream,
+    sess: &mut aetherlink_core::session::ClientSession,
+    id: u16,
+    txid: u16,
+) {
+    let mut query = txid.to_be_bytes().to_vec();
+    query.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    query.extend_from_slice(b"\x07blocked\x04test\x00\x00\x01\x00\x01");
+    let sealed = sess
+        .mux
+        .seal_datagram(sess.keys.tx_key(), id, &query, 128)
+        .expect("seal query");
+    wire_help::write_frame(stream, &sealed.header, &sealed.ciphertext);
+    let (h, c) = wire_help::read_frame(stream);
+    let answer = sess
+        .mux
+        .open_datagram(sess.keys.rx_key(), &h, &c)
+        .expect("open answer");
+    assert_eq!(answer[..2], txid.to_be_bytes(), "answer to this query");
+}
+
+fn ctx_blocking(name: &str) -> ServerCtx {
+    let mut base = ctx();
+    base.blocklist = aetherlink_server::blocklist::Blocklist::from_entries([name]);
+    base
+}
+
+#[test]
+fn forgotten_udp_flows_do_not_block_new_ones() {
+    // Given: a stream table for 8 and a client that never says when a UDP
+    // flow is over, like every version before the RST for idle flows
+    let mut base = ctx_blocking("blocked.test");
+    base.max_streams = 8;
+    let (mut stream, mut sess, server) = open_tunnel(base);
+    // When: it opens many more, one per DNS query -> Then: all are served
+    for txid in 0..50 {
+        let id = sess.mux.open_udp("10.255.0.1", 53).expect("open udp");
+        send_open_dns(&mut stream, &mut sess, id);
+        assert_dns_answered(&mut stream, &mut sess, id, txid);
+    }
+    // And: so is a TCP connection
+    let id = sess.mux.open_tcp("127.0.0.1", tcp_echo()).expect("open");
+    send_tcp(&mut stream, &mut sess, id, b"hello");
+    let (h, c) = wire_help::read_frame(&mut stream);
+    let echoed = sess.mux.open_data(sess.keys.rx_key(), &h, &c);
+    assert_eq!(echoed.expect("echo"), b"hello");
+    drop(stream);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn a_skipped_open_does_not_spoil_its_id() {
+    // Given: an OPEN the server skips because the name is blocked
+    let echo = tcp_echo();
+    let (mut stream, mut sess, server) = open_tunnel(ctx_blocking("localhost"));
+    let id = sess.mux.open_tcp("localhost", echo).expect("open");
+    send_tcp(&mut stream, &mut sess, id, b"never dialled");
+    // When: the client uses the id again, in its next generation
+    sess.mux.close(id).expect("close");
+    sess.mux
+        .register_inbound(id, "127.0.0.1", echo, false)
+        .expect("reuse the id");
+    send_tcp(&mut stream, &mut sess, id, b"hello");
+    // Then: the server has not lost count, and the new stream works
+    let (h, c) = wire_help::read_frame(&mut stream);
+    let echoed = sess.mux.open_data(sess.keys.rx_key(), &h, &c);
+    assert_eq!(echoed.expect("echo"), b"hello");
+    drop(stream);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn the_relay_of_a_forgotten_stream_does_not_end_the_udp_flow_after_it() {
+    // Given: a TCP stream whose target hangs up a little later
+    let target = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = target.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        let (mut sock, _) = target.accept().expect("accept");
+        let _ = sock.read(&mut [0u8; 16]);
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    let (mut stream, mut sess, server) = open_tunnel(ctx_blocking("blocked.test"));
+    let id = sess.mux.open_tcp("127.0.0.1", port).expect("open");
+    send_tcp(&mut stream, &mut sess, id, b"x");
+    // When: the client forgets the stream without a word (half-close grace)
+    // and its id comes round for a DNS flow
+    sess.mux.close(id).expect("close");
+    sess.mux
+        .register_inbound(id, "10.255.0.1", 53, true)
+        .expect("reuse the id");
+    send_open_dns(&mut stream, &mut sess, id);
+    assert_dns_answered(&mut stream, &mut sess, id, 1);
+    // Then: the end of the old target leaves the new flow alone
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_dns_answered(&mut stream, &mut sess, id, 2);
+    drop(stream);
+    server.join().expect("server thread");
+}
+
+#[test]
+fn a_download_goes_exactly_as_far_as_window_update_lets_it() {
+    /// Payload bytes that arrive until there are `enough` or a second passes
+    /// in silence.
+    fn receive(
+        stream: &mut aetherlink_core::tls::ClientTlsStream,
+        sess: &mut aetherlink_core::session::ClientSession,
+        enough: usize,
+    ) -> usize {
+        let mut total = 0;
+        let mut header = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
+        while total < enough && stream.read_exact(&mut header).is_ok() {
+            let mut buf = bytes::BytesMut::from(&header[..]);
+            let header = FrameHeader::decode(&mut buf).expect("header");
+            assert_eq!(header.flags, DATA_FLOW_CONTROL, "the server says so");
+            let mut body = vec![0u8; header.length as usize];
+            stream.read_exact(&mut body).expect("body");
+            let payload = sess.mux.open_data(sess.keys.rx_key(), &header, &body);
+            total += payload.expect("open data").len();
+        }
+        total
+    }
+    const MIB: usize = 1024 * 1024;
+    // Given: a target that sends without end, and no limit
+    let target = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = target.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        let (mut sock, _) = target.accept().expect("accept");
+        while sock.write_all(&[0x5A; 16_384]).is_ok() {}
+    });
+    let (mut stream, mut sess, server) = open_tunnel(ctx());
+    let id = sess.mux.open_tcp("127.0.0.1", port).expect("open");
+    send_tcp(&mut stream, &mut sess, id, b"GET");
+    let window_update = |total: usize| {
+        let mut body = [0u8; 16];
+        body[..4].copy_from_slice(&(total as u32).to_be_bytes());
+        let header = FrameHeader {
+            length: 16,
+            frame_type: FrameType::WindowUpdate,
+            flags: 0,
+            stream_id: id,
+            sequence: 0,
+            generation: 0,
+        };
+        (header, body)
+    };
+    stream
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("timeout");
+    let mut got = receive(&mut stream, &mut sess, MIB);
+    assert!(got >= MIB, "the download runs");
+    // When: the client sets a limit the download has long passed -> Then: only
+    // what was on its way still arrives (reply queue and socket buffers)
+    let (header, body) = window_update(1);
+    wire_help::write_frame(&mut stream, &header, &body);
+    let on_its_way = receive(&mut stream, &mut sess, 64 * MIB);
+    assert!(on_its_way < 64 * MIB, "the server did not stop");
+    got += on_its_way;
+    // When: the limit moves ahead -> Then: the server sends that much, no more
+    let more = 1_000_001;
+    let (header, body) = window_update(got + more);
+    wire_help::write_frame(&mut stream, &header, &body);
+    assert_eq!(receive(&mut stream, &mut sess, 64 * MIB), more);
+    drop(stream);
     server.join().expect("server thread");
 }

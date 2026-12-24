@@ -197,7 +197,7 @@ duplicate titles, no tunnel markers).
 |----------|------------|
 | `docs/STATUS.md` | Current state by phase, test counts, next steps |
 | `docs/LIVE_ISSUES.md` | Live-run journal: open and closed problems with evidence |
-| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-027 |
+| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-029 |
 | `docs/DEPLOY_UBUNTU.md` | Server on Ubuntu: certificate, systemd, troubleshooting |
 | `docs/FALLBACK_SITE.md` | The G2 fallback site: pages, routing, indexing checklist |
 | `docs/WINDOWS_GUI.md` | Windows GUI: usage, endpoint profiles, TDD log |

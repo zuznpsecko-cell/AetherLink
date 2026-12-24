@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc, Arc,
 };
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use aetherlink_crypto::auth::NonceCache;
 use aetherlink_frame::codec::FrameHeader;
 use aetherlink_frame::FRAME_HEADER_SIZE;
 use aetherlink_mux::manager::MuxManager;
-use aetherlink_protocol::{FrameType, VIRTUAL_DNS_IP, VIRTUAL_DNS_PORT};
+use aetherlink_protocol::{FrameType, DATA_FLOW_CONTROL, VIRTUAL_DNS_IP, VIRTUAL_DNS_PORT};
 use bytes::BytesMut;
 
 use crate::{
@@ -237,6 +237,34 @@ const DRAIN_BYTES_QUANTUM: usize = 128 * 1024;
 struct WorkerHandle {
     tx: mpsc::SyncSender<WorkerMsg>,
     aborted: Arc<AtomicBool>,
+    limit: Arc<SendLimit>,
+}
+
+/// How many payload bytes of a stream the client takes in all (WINDOW_UPDATE).
+///
+/// Its queue would fill up with more, so the worker stops reading from the
+/// target there, and TCP slows the target down. Clients that never send
+/// WINDOW_UPDATE take everything.
+struct SendLimit(AtomicU64);
+
+impl SendLimit {
+    const NONE: u64 = u64::MAX;
+
+    fn new() -> Self {
+        Self(AtomicU64::new(Self::NONE))
+    }
+
+    fn set(&self, total: u32) {
+        self.0.store(u64::from(total), Ordering::Relaxed);
+    }
+
+    /// Bytes that may follow the first `sent` ones. Both numbers wrap.
+    fn room(&self, sent: u32) -> usize {
+        match u32::try_from(self.0.load(Ordering::Relaxed)) {
+            Ok(total) => usize::try_from(total.wrapping_sub(sent) as i32).unwrap_or(0),
+            Err(_) => usize::MAX,
+        }
+    }
 }
 
 impl Drop for WorkerHandle {
@@ -438,6 +466,7 @@ struct WorkerStart {
     inbox: mpsc::Receiver<WorkerMsg>,
     out: mpsc::SyncSender<StreamReply>,
     aborted: Arc<AtomicBool>,
+    limit: Arc<SendLimit>,
 }
 
 fn stream_worker(start: WorkerStart, egress: &crate::egress::EgressPolicy) {
@@ -448,6 +477,7 @@ fn stream_worker(start: WorkerStart, egress: &crate::egress::EgressPolicy) {
         inbox,
         out,
         aborted,
+        limit,
     } = start;
     use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
     use std::net::Shutdown;
@@ -475,6 +505,7 @@ fn stream_worker(start: WorkerStart, egress: &crate::egress::EgressPolicy) {
     let mut half_closed = false;
     let mut session_gone = false;
     let mut buf = vec![0u8; 65535];
+    let mut sent: u32 = 0;
     loop {
         if aborted.load(Ordering::Relaxed) {
             abort_tcp_socket(&sock);
@@ -550,7 +581,11 @@ fn stream_worker(start: WorkerStart, egress: &crate::egress::EgressPolicy) {
                 abort_tcp_socket(&sock);
                 return;
             }
-            match sock.read(&mut buf) {
+            let room = limit.room(sent).min(buf.len());
+            if room == 0 {
+                break;
+            }
+            match sock.read(&mut buf[..room]) {
                 Ok(0) => {
                     debug_log(&format!("tunnel: id={id} relay eof"));
                     let _ = send_reply_bounded(
@@ -566,6 +601,7 @@ fn stream_worker(start: WorkerStart, egress: &crate::egress::EgressPolicy) {
                 }
                 Ok(n) => {
                     progressed = true;
+                    sent = sent.wrapping_add(n as u32);
                     let reply = StreamReply {
                         id,
                         target: target.clone(),
@@ -686,6 +722,8 @@ fn forward_tcp(
     let (tx, rx) = mpsc::sync_channel(WORKER_QUEUE);
     let aborted = Arc::new(AtomicBool::new(false));
     let aborted_worker = Arc::clone(&aborted);
+    let limit = Arc::new(SendLimit::new());
+    let limit_worker = Arc::clone(&limit);
     let out = stream_tx.clone();
     let (tip, tport) = target;
     let egress = ctx.egress.clone();
@@ -702,13 +740,14 @@ fn forward_tcp(
                         inbox: rx,
                         out,
                         aborted: aborted_worker,
+                        limit: limit_worker,
                     },
                     &egress,
                 );
             }));
         }) {
         Ok(_) => {
-            workers.insert(id, WorkerHandle { tx, aborted });
+            workers.insert(id, WorkerHandle { tx, aborted, limit });
             ForwardOutcome::Delivered
         }
         Err(e) => {
@@ -789,6 +828,57 @@ fn close_stream(
         },
         None => true,
     }
+}
+
+/// Give the id of a verified OPEN to its new flow, relayed to `target`.
+///
+/// A duplicate or a refused OPEN leaves the id as it was.
+fn admit_open(
+    mux: &mut MuxManager,
+    routes: &mut RouteTable,
+    workers: &mut HashMap<u16, WorkerHandle>,
+    header: &FrameHeader,
+    target: (String, u16),
+    is_udp: bool,
+) {
+    let id = header.stream_id;
+    let live = mux.generation(id);
+    if live == Some(header.generation) {
+        // Retransmitted OPEN for the incarnation that is already running:
+        // the flow, its replay window and its relay are current, so touching
+        // them would drop live data (DEC-020). Ignore the duplicate.
+        debug_log(&format!(
+            "tunnel: open id={id} duplicate for the live generation, ignoring"
+        ));
+        return;
+    }
+    // An id still in use is replaced, a new one needs room. Older clients
+    // forget idle UDP flows without telling us, so the table fills up with
+    // flows nobody uses any more (DEC-029).
+    if live.is_none() {
+        if let Some(idle) = mux.make_room() {
+            routes.remove(&idle);
+            debug_log(&format!(
+                "tunnel: flow table full, longest idle udp id={idle} dropped"
+            ));
+        }
+    }
+    // A recycled id needs the generation of its new flow and a fresh replay
+    // window: the old one would reject the first REPLAY_WINDOW frames.
+    if let Err(e) = mux.register_inbound_at(id, header.generation, &target.0, target.1, is_udp) {
+        debug_log(&format!(
+            "tunnel: open id={id} refused ({e}), skipping flow"
+        ));
+        return;
+    }
+    // A worker of the id's previous flow must go: its end would close the new
+    // flow. Dropping the handle ends the relay silently.
+    if workers.remove(&id).is_some() {
+        debug_log(&format!(
+            "tunnel: open id={id} recycled, stale worker dropped"
+        ));
+    }
+    routes.insert(id, target);
 }
 
 /// Seal + write one stream-worker reply; returns `Some(wire_bytes)` on success
@@ -1191,6 +1281,7 @@ fn tunnel_loop(
     // before the config was known, so resize it here (same shape, empty state
     // at this point — the handshake just finished).
     sess.mux.set_max(ctx.max_streams);
+    sess.mux.set_data_flags(DATA_FLOW_CONTROL);
     // Best-effort: without a timeout an idle peer wedges completion
     // draining; failure keeps the old blocking behaviour. Keep writes
     // unbounded (`set_write_timeout(None)`) so large downstream bursts
@@ -1530,6 +1621,19 @@ fn tunnel_loop(
                 }
                 continue;
             }
+            FrameType::WindowUpdate => {
+                // Unsealed like RST. A stream that has just ended is no
+                // error: the frames cross on the way.
+                let total = ct.first_chunk().map(|n| u32::from_be_bytes(*n));
+                debug_log(&format!(
+                    "tunnel: window update id={} {total:?}",
+                    header.stream_id
+                ));
+                if let (Some(worker), Some(total)) = (workers.get(&header.stream_id), total) {
+                    worker.limit.set(total);
+                }
+                continue;
+            }
             FrameType::GoAway => {
                 debug_log("tunnel: goaway, closing");
                 return "client sent goaway".to_string();
@@ -1566,51 +1670,20 @@ fn tunnel_loop(
                     ));
                     continue;
                 }
-                if let Some(live) = sess.mux.generation(header.stream_id) {
-                    if live == header.generation {
-                        // Retransmitted OPEN for the incarnation that is
-                        // already running: the flow, its replay window and
-                        // its relay are current, so touching them would drop
-                        // live data (DEC-020). Ignore the duplicate.
-                        debug_log(&format!(
-                            "tunnel: open_tcp id={} duplicate for live generation {live}, ignoring",
-                            header.stream_id
-                        ));
-                        continue;
-                    }
-                }
-                if workers.remove(&header.stream_id).is_some() {
-                    // The peer recycles ids, so this is a new flow on a
-                    // fresh id: dropping the sender ends the stale relay
-                    // silently (it reports nothing on disconnect).
-                    debug_log(&format!(
-                        "tunnel: open_tcp id={} recycled, stale worker dropped",
-                        header.stream_id
-                    ));
-                }
-                // Re-register: a recycled id carries the old flow's replay
-                // window, which would reject the new flow's first
-                // REPLAY_WINDOW frames as stale. Only a *new generation* is a
-                // new stream; a retransmit was returned above.
-                let _ = sess.mux.close(header.stream_id);
                 debug_log(&format!(
                     "tunnel: open_tcp id={} -> {}:{}",
                     target.id, target.addr, target.port
                 ));
                 // No dial here: the worker dials (DEC-022). Resolving a
                 // client-supplied name on this loop would stall every flow.
-                if sess
-                    .mux
-                    .register_inbound(header.stream_id, &target.addr, target.port, false)
-                    .is_err()
-                {
-                    debug_log(&format!(
-                        "tunnel: open_tcp id={} register failed, skipping flow",
-                        header.stream_id
-                    ));
-                    continue;
-                }
-                routes.insert(header.stream_id, (target.addr, target.port));
+                admit_open(
+                    &mut sess.mux,
+                    routes,
+                    &mut workers,
+                    &header,
+                    (target.addr, target.port),
+                    false,
+                );
             }
             FrameType::OpenUdp => {
                 let flow = match MuxManager::parse_open_udp(sess.keys.rx_key(), &header, &ct) {
@@ -1652,37 +1725,20 @@ fn tunnel_loop(
                     ));
                     (flow.addr.clone(), flow.port)
                 };
-                // Same as OPEN_TCP: a *new generation* means a recycled id
-                // that needs a fresh replay window, but a retransmitted OPEN
-                // for the live generation must leave the flow alone (DEC-020).
-                if let Some(live) = sess.mux.generation(header.stream_id) {
-                    if live == header.generation {
-                        debug_log(&format!(
-                            "tunnel: open_udp id={} duplicate for live generation {live}, ignoring",
-                            header.stream_id
-                        ));
-                        continue;
-                    }
-                }
-                let _ = sess.mux.close(header.stream_id);
                 // Same as OPEN_TCP: the relay pool resolves and dials
                 // (DEC-022); the loop only records where the flow goes.
-                if sess
-                    .mux
-                    .register_inbound(header.stream_id, &addr, port, true)
-                    .is_err()
-                {
-                    debug_log(&format!(
-                        "tunnel: open_udp id={} register failed, skipping flow",
-                        header.stream_id
-                    ));
-                    continue;
-                }
-                routes.insert(header.stream_id, (addr, port));
+                admit_open(
+                    &mut sess.mux,
+                    routes,
+                    &mut workers,
+                    &header,
+                    (addr, port),
+                    true,
+                );
             }
             other => {
                 debug_log("tunnel: unsupported frame type, closing");
-                // WINDOW/AUTH post-handshake: unsupported yet.
+                // AUTH post-handshake: unsupported yet.
                 return format!(
                     "unsupported frame type {other:?} id={} len={}",
                     header.stream_id, header.length
@@ -1867,5 +1923,21 @@ fn read_tls_step(stream: &mut tls::ServerTlsStream, dst: &mut [u8]) -> std::io::
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SendLimit;
+
+    #[test]
+    fn a_limit_counts_on_past_four_gib() {
+        let limit = SendLimit::new();
+        assert_eq!(limit.room(5_000), usize::MAX, "nobody set one");
+        limit.set(1_000);
+        assert_eq!((limit.room(0), limit.room(1_000)), (1_000, 0));
+        assert_eq!(limit.room(5_000), 0, "sent before it heard of the limit");
+        // A stream that has sent 4 GiB less 100 bytes.
+        assert_eq!(limit.room(u32::MAX - 99), 1_100);
     }
 }

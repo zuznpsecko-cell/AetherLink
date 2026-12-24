@@ -5,8 +5,9 @@
 //! resolver) and OPEN-time checks for the rare unresolved domain target.
 //!
 //! List format (one entry per line, same as the category-ads-all txt):
-//! `.example.com` or `example.com` = suffix (matches subdomains),
-//! `full:example.com` = exact host only, `#` = comment, blanks ignored.
+//! `+.example.com`, `.example.com` or `example.com` = suffix (the domain and
+//! its subdomains), `full:example.com` = exact host only, `#` = comment,
+//! blanks ignored.
 
 use std::collections::HashSet;
 
@@ -39,7 +40,13 @@ impl Blocklist {
     }
 
     fn add(&mut self, raw: &str) {
-        let e = raw.trim().trim_start_matches('.').trim_end_matches('.');
+        let e = raw.trim();
+        // Clash rule sets spell a suffix `+.example.com`, and that is how every
+        // line of the downloaded category-ads-all list is written. Accept it
+        // here and not only in the fetch scripts: a list already on a server
+        // keeps the prefix until it is fetched again.
+        let e = e.strip_prefix("+.").unwrap_or(e);
+        let e = e.trim_start_matches('.').trim_end_matches('.');
         if e.is_empty() || e.starts_with('#') {
             return;
         }

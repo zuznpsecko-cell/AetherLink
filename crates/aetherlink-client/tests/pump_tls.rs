@@ -744,9 +744,10 @@ fn multi_record_download_burst_does_not_false_eof() {
     let expected = 96 * 1400;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut rx_bytes: usize;
+    let mut confirmed = 0;
     loop {
         {
-            let guard = tun.lock().expect("lock");
+            let mut guard = tun.lock().expect("lock");
             rx_bytes = guard
                 .outbound
                 .iter()
@@ -759,6 +760,22 @@ fn multi_record_download_burst_does_not_false_eof() {
                         .len()
                 })
                 .sum();
+            // The burst is larger than one receive window: confirm it.
+            if rx_bytes > confirmed {
+                confirmed = rx_bytes;
+                guard.inbound.push_back(build_tcp_packet(
+                    CLIENT_IP,
+                    DST,
+                    44001,
+                    443,
+                    false,
+                    true,
+                    false,
+                    5_000_001 + 12,
+                    iss.wrapping_add(1 + rx_bytes as u32),
+                    &[],
+                ));
+            }
         }
         if rx_bytes >= expected {
             break;
