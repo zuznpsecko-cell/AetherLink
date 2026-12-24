@@ -438,6 +438,10 @@ fn ipv6_firewall_rule_is_owned_verified_and_removed() {
     // A rule that is already gone (or was never created) is a success, and
     // only that: every other lookup or removal failure is rethrown.
     assert!(remove.contains("-ne 'ObjectNotFound') { throw }"));
+    // The script must end in an explicit exit 0: a caught error leaves $?
+    // false, and powershell.exe -Command exits 1 on it regardless, which on
+    // a real machine kept the journal exactly like the uncaught error did.
+    assert!(remove.contains("exit 0"));
 }
 
 #[test]
@@ -460,7 +464,9 @@ fn live_ipv6_unblock_succeeds_without_the_rule() {
         .expect("run powershell.exe");
     assert!(
         out.status.success(),
-        "unblock failed without a rule: {}",
+        "unblock failed without a rule: exit {:?}\nstdout: {}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
 }

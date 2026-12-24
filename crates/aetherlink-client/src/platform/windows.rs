@@ -526,9 +526,15 @@ Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Out-Null;
 try {
   Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction Stop | Remove-NetFirewallRule -ErrorAction Stop
 } catch {
-  # No such rule is the state we want; any other failure is real.
-  if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
-}"#;
+  # No such rule is the state we want; any other failure is real. The
+  # not-found arrives as CmdletizationQuery_NotFound with the category
+  # ObjectNotFound; accept either spelling across Windows versions.
+  $id = $_.FullyQualifiedErrorId
+  if ($id -notlike 'CmdletizationQuery_NotFound*' -and $_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+}
+# A caught error leaves $? false, and -Command exits 1 on it even though
+# nothing went wrong (it kept the journal on a real machine): say success.
+exit 0;"#;
     vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),

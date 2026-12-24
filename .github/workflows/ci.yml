@@ -178,6 +178,16 @@ jobs:
               "::error::cargo test failed (exit $status); no per-test failure lines found"
             }
             foreach ($f in $fails) { "::error::failing test: $f" }
+            # Modern panics put the message on the line after "panicked at",
+            # same as the Linux step: the logs are not always retrievable.
+            $panics = Select-String -Path $log -Pattern 'panicked at' -Context 0,1 |
+              Select-Object -First 12
+            foreach ($p in $panics) {
+              "::error::$($p.Line.Trim())"
+              foreach ($n in @($p.Context.PostContext)) {
+                if ($n) { "::error::$($n.Trim())" }
+              }
+            }
           }
           exit $status
 
