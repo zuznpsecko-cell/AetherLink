@@ -64,6 +64,11 @@ pub struct Snapshot {
     pub routes: Vec<Route>,
     /// System DNS servers to restore.
     pub dns_servers: Vec<String>,
+    /// Whether the captured DNS list came from DHCP (Windows `netsh`
+    /// source probe). State files written before this field existed load
+    /// as `false` — the old behaviour: restore the recorded list as-is.
+    #[serde(default)]
+    pub dns_via_dhcp: bool,
 }
 
 impl Snapshot {

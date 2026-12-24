@@ -32,7 +32,7 @@ pub type AeadNonce = [u8; AEAD_NONCE_LEN];
 /// Panics if encryption fails (should not happen with valid inputs)
 pub fn encrypt(key: AeadKey, nonce: AeadNonce, plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
     let cipher = ChaCha20Poly1305::new(&key.into());
-    let nonce = Nonce::from_slice(&nonce);
+    let nonce = &Nonce::from(nonce);
 
     let payload = Payload {
         msg: plaintext,
@@ -65,7 +65,7 @@ pub fn decrypt(key: AeadKey, nonce: AeadNonce, ciphertext: &[u8], aad: &[u8]) ->
     }
 
     let cipher = ChaCha20Poly1305::new(&key.into());
-    let nonce = Nonce::from_slice(&nonce);
+    let nonce = &Nonce::from(nonce);
 
     let payload = Payload {
         msg: ciphertext,
@@ -88,7 +88,7 @@ pub fn encrypt_in_place(
     aad: &[u8],
 ) -> Result<()> {
     let cipher = ChaCha20Poly1305::new(&key.into());
-    let nonce = Nonce::from_slice(&nonce);
+    let nonce = &Nonce::from(nonce);
 
     let payload = Payload {
         msg: buffer.as_slice(),
@@ -122,7 +122,7 @@ pub fn decrypt_in_place(
     }
 
     let cipher = ChaCha20Poly1305::new(&key.into());
-    let nonce = Nonce::from_slice(&nonce);
+    let nonce = &Nonce::from(nonce);
 
     let payload = Payload {
         msg: buffer.as_slice(),

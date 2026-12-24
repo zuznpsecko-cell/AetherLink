@@ -119,7 +119,13 @@ pub fn handshake_server(
     cache: &NonceCache,
 ) -> Result<ServerSession> {
     let mut consumed = Vec::new();
-    handshake_server_with_preface(stream, psk, cache, &mut consumed)
+    handshake_server_with_preface(
+        stream,
+        psk,
+        cache,
+        &mut consumed,
+        std::time::Instant::now() + crate::tls::DEFAULT_HANDSHAKE_TIMEOUT,
+    )
 }
 
 /// `handshake_server`, reporting every connection byte the exchange consumed
@@ -135,73 +141,152 @@ pub fn handshake_server(
 ///
 /// A pinned `[u8; 1]` here is not enough: it made every browser receive `405`
 /// for `ET / HTTP/1.1` (see DEC-027).
+/// Socket poll slice: every syscall only ever waits this long, so the
+/// driving loop regains control often enough to enforce the OVERALL
+/// deadline even while the peer keeps trickling bytes (a per-syscall
+/// timeout alone never fires between 150 ms gaps).
+const AUTH_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Arm the socket for the lesser of "time left until `deadline`" and one
+/// poll slice; expired deadlines become a `TimedOut` error.
+fn arm(sock: &std::net::TcpStream, deadline: std::time::Instant) -> Result<()> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "auth overall deadline exceeded",
+        )));
+    }
+    let poll = remaining.min(AUTH_POLL);
+    let _ = sock.set_read_timeout(Some(poll));
+    let _ = sock.set_write_timeout(Some(poll));
+    Ok(())
+}
+
+/// `read_exact` that honours an overall deadline: a `WouldBlock` from the
+/// short poll slice is not fatal while time remains, and the deadline
+/// error (rather than the peer stopping) is what ends a trickling read.
+fn read_exact_until(
+    sink: &mut UnreadPostProcessor<'_>,
+    buf: &mut [u8],
+    deadline: std::time::Instant,
+    sock: &std::net::TcpStream,
+) -> Result<()> {
+    let mut off = 0;
+    while off < buf.len() {
+        arm(sock, deadline)?;
+        match sink.stream.read(&mut buf[off..]) {
+            Ok(0) => {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "auth handshake eof",
+                )));
+            }
+            Ok(n) => off += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "auth overall deadline exceeded",
+                    )));
+                }
+                continue;
+            }
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+    }
+    sink.seen.extend_from_slice(buf);
+    Ok(())
+}
+
 pub fn handshake_server_with_preface(
     stream: &mut ServerTlsStream,
     psk: &[u8],
     cache: &NonceCache,
     consumed: &mut Vec<u8>,
+    deadline: std::time::Instant,
 ) -> Result<ServerSession> {
-    let mut consumed = UnreadPostProcessor::new(stream, consumed);
-    if psk.is_empty() {
-        return Err(CoreError::AuthError("empty psk".to_string()));
-    }
-    let mut version = [0u8; 1];
-    consumed.read_exact(&mut version)?;
-    if version[0] != PROTOCOL_VERSION {
-        return Err(CoreError::SessionError(format!(
-            "bad preface version {}",
-            version[0]
-        )));
-    }
-    let mut hb = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
-    consumed.read_exact(&mut hb)?;
-    let mut hbuf = BytesMut::from(&hb[..]);
-    let header = FrameHeader::decode(&mut hbuf)?;
-    if header.frame_type != FrameType::Auth {
-        return Err(CoreError::SessionError("expected AUTH frame".to_string()));
-    }
-    // Pre-auth allocation guard: the AUTH body is a fixed 64 bytes, so a
-    // header claiming more is either a bug or an attempt to make the server
-    // reserve memory before proving anything. Check, then allocate.
-    let declared = header.length as usize;
-    if declared != AUTH_FRAME_LEN {
-        // `limit == 0` marks "not an upper bound, an exact size", so the error
-        // reads correctly for both the oversized and the truncated case.
-        return Err(CoreError::FrameTooLarge { declared, limit: 0 });
-    }
-    let mut body = vec![0u8; declared];
-    consumed.read_exact(&mut body)?;
-    let frame = Frame::deserialize_payload(
-        FrameType::Auth,
-        &body,
-        header.stream_id,
-        header.sequence,
-        header.flags,
-    )?;
-    let (client_nonce, token) = match frame.payload {
-        FramePayload::Auth {
-            client_nonce,
-            token,
-        } => (client_nonce, token),
-        _ => return Err(CoreError::SessionError("expected AUTH payload".to_string())),
-    };
-    auth::verify_auth_token(psk, &client_nonce, &token)
-        .map_err(|_| CoreError::AuthError("bad token".to_string()))?;
-    cache
-        .check_and_insert(client_nonce)
-        .map_err(|_| CoreError::AuthError("nonce replay".to_string()))?;
+    // `SO_RCVTIMEO` lives on the socket, not on the handle: a duplicate
+    // handle re-arms the remaining budget before every read without
+    // fighting the `consumed` borrow of the stream. A peer that trickles
+    // one AUTH byte per read therefore meets ONE overall deadline instead
+    // of a fresh timeout per byte.
+    let sock = stream.get_ref().try_clone().map_err(CoreError::Io)?;
+    let outcome = (|| -> Result<ServerSession> {
+        let mut consumed = UnreadPostProcessor::new(stream, consumed);
+        if psk.is_empty() {
+            return Err(CoreError::AuthError("empty psk".to_string()));
+        }
+        let mut version = [0u8; 1];
+        read_exact_until(&mut consumed, &mut version, deadline, &sock)?;
+        if version[0] != PROTOCOL_VERSION {
+            return Err(CoreError::SessionError(format!(
+                "bad preface version {}",
+                version[0]
+            )));
+        }
+        let mut hb = [0u8; aetherlink_frame::FRAME_HEADER_SIZE];
+        read_exact_until(&mut consumed, &mut hb, deadline, &sock)?;
+        let mut hbuf = BytesMut::from(&hb[..]);
+        let header = FrameHeader::decode(&mut hbuf)?;
+        if header.frame_type != FrameType::Auth {
+            return Err(CoreError::SessionError("expected AUTH frame".to_string()));
+        }
+        // Pre-auth allocation guard: the AUTH body is a fixed 64 bytes, so a
+        // header claiming more is either a bug or an attempt to make the server
+        // reserve memory before proving anything. Check, then allocate.
+        let declared = header.length as usize;
+        if declared != AUTH_FRAME_LEN {
+            // `limit == 0` marks "not an upper bound, an exact size", so the error
+            // reads correctly for both the oversized and the truncated case.
+            return Err(CoreError::FrameTooLarge { declared, limit: 0 });
+        }
+        let mut body = vec![0u8; declared];
+        read_exact_until(&mut consumed, &mut body, deadline, &sock)?;
+        let frame = Frame::deserialize_payload(
+            FrameType::Auth,
+            &body,
+            header.stream_id,
+            header.sequence,
+            header.flags,
+        )?;
+        let (client_nonce, token) = match frame.payload {
+            FramePayload::Auth {
+                client_nonce,
+                token,
+            } => (client_nonce, token),
+            _ => return Err(CoreError::SessionError("expected AUTH payload".to_string())),
+        };
+        auth::verify_auth_token(psk, &client_nonce, &token)
+            .map_err(|_| CoreError::AuthError("bad token".to_string()))?;
+        cache
+            .check_and_insert(client_nonce)
+            .map_err(|_| CoreError::AuthError("nonce replay".to_string()))?;
 
-    let server_nonce = auth::generate_nonce();
-    stream.write_all(&server_nonce)?;
-    stream.write_all(&[AUTH_OK])?;
-    stream.flush()?;
+        let server_nonce = auth::generate_nonce();
+        stream.write_all(&server_nonce)?;
+        stream.write_all(&[AUTH_OK])?;
+        stream.flush()?;
 
-    let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
-    keys.swap();
-    Ok(ServerSession {
-        mux: MuxManager::new(),
-        keys,
-    })
+        let mut keys = SessionKeys::new_with_salt(psk, &session_salt(&client_nonce, &server_nonce));
+        keys.swap();
+        Ok(ServerSession {
+            mux: MuxManager::new(),
+            keys,
+        })
+    })();
+    // Hand the socket back with clean timeouts (success or failure): the
+    // caller re-arms its own poll pattern afterwards.
+    let _ = sock.set_read_timeout(None);
+    let _ = sock.set_write_timeout(None);
+    outcome
 }
 
 /// Record every plaintext byte the handshake reads off the TLS stream.
@@ -220,11 +305,5 @@ struct UnreadPostProcessor<'a> {
 impl<'a> UnreadPostProcessor<'a> {
     fn new(stream: &'a mut ServerTlsStream, seen: &'a mut Vec<u8>) -> Self {
         Self { stream, seen }
-    }
-
-    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        self.stream.read_exact(buf)?;
-        self.seen.extend_from_slice(buf);
-        Ok(())
     }
 }

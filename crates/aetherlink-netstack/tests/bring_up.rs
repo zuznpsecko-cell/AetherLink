@@ -21,6 +21,7 @@ fn sample_snapshot() -> Snapshot {
             },
         ],
         dns_servers: vec!["192.168.1.1".to_string()],
+        dns_via_dhcp: false,
     }
 }
 
@@ -35,6 +36,23 @@ fn snapshot_roundtrip_via_state_file() {
     // Then: identical (crash recovery reads exactly this file)
     assert_eq!(back, snap);
     std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn old_state_json_without_dns_source_defaults_to_static() {
+    // Given: a state file written before the dns_via_dhcp field existed
+    let old = r#"{"routes":[],"dns_servers":["192.168.1.1"]}"#;
+    // When: loaded by the current code
+    let back: Snapshot = serde_json::from_str(old).expect("old snapshot");
+    // Then: no recorded source = the old behaviour (restore the list as-is)
+    assert!(!back.dns_via_dhcp, "absent field must mean static");
+
+    // And: a recorded DHCP source survives a save/load round trip.
+    let mut snap = back;
+    snap.dns_via_dhcp = true;
+    let raw = serde_json::to_string(&snap).expect("encode");
+    let again: Snapshot = serde_json::from_str(&raw).expect("decode");
+    assert!(again.dns_via_dhcp, "recorded source must round-trip");
 }
 
 #[test]

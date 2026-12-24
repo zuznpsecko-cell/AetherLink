@@ -497,9 +497,13 @@ impl Platform for RealPlatform {
             .ok_or_else(|| ClientError::PlatformError("interface name not found".to_string()))?;
         aetherlink_netstack::debug_log(&format!("snapshot: default_iface={iface} dns={dns:?}"));
         self.default_iface = Some(iface);
+        // DHCP-vs-static probe: without it a DHCP interface would be pinned
+        // to the captured list on restore instead of handed back.
+        let dns_via_dhcp = windows::read_dns_via_dhcp().unwrap_or(false);
         let snapshot = Snapshot {
             routes: table.routes,
             dns_servers: dns,
+            dns_via_dhcp,
         };
         self.up_gateway = previous_gateway(&snapshot);
         Ok(snapshot)
@@ -823,7 +827,7 @@ impl Platform for RealPlatform {
             }
         }
         // Restore captured DNS explicitly (covers static origins too).
-        let _ = self.restore_dns(&snap.dns_servers);
+        let _ = self.restore_dns(&snap.dns_servers, snap.dns_via_dhcp);
         Ok(())
     }
 
@@ -912,11 +916,13 @@ impl Platform for RealPlatform {
                 }
                 RestoreOp::RestoreDns(servers) => {
                     // Target the persisted up-time interface; only legacy
-                    // states without it fall back to a live lookup.
+                    // states without it fall back to a live lookup. The
+                    // recorded source rides along on the snapshot.
+                    let via_dhcp = state.snapshot.dns_via_dhcp;
                     if state.dns_iface.is_empty() {
-                        self.restore_dns(servers)
+                        self.restore_dns(servers, via_dhcp)
                     } else {
-                        self.restore_dns_on(&state.dns_iface, servers)
+                        self.restore_dns_on(&state.dns_iface, servers, via_dhcp)
                     }
                 }
                 RestoreOp::StopHotspot => {
@@ -944,32 +950,33 @@ impl Platform for RealPlatform {
 impl RealPlatform {
     /// Restore captured DNS servers explicitly (covers static origins too).
     /// Best-effort per server; joined failures come back as `Err`.
-    fn restore_dns(&self, servers: &[String]) -> Result<()> {
+    fn restore_dns(&self, servers: &[String], via_dhcp: bool) -> Result<()> {
         match self.default_iface() {
-            Ok(iface) => self.restore_dns_on(&iface, servers),
+            Ok(iface) => self.restore_dns_on(&iface, servers, via_dhcp),
             Err(e) => Err(e),
         }
     }
 
     /// Restore DNS on an explicitly named interface (replay path: the
-    /// interface was persisted at `up`, never re-derived).
-    fn restore_dns_on(&self, iface: &str, servers: &[String]) -> Result<()> {
+    /// interface was persisted at `up`, never re-derived). A DHCP origin
+    /// resets with a single `source=dhcp` call instead of pinning the list.
+    fn restore_dns_on(&self, iface: &str, servers: &[String], via_dhcp: bool) -> Result<()> {
         let mut issues: Vec<String> = Vec::new();
         {
-            for (i, server) in servers.iter().enumerate() {
-                // `set ... static <dns>` for the primary, `add ... index=N`
-                // for the rest. Both pass `validate=no`; an explicit builder
-                // keeps the flag from being lost to index mutations.
-                let args = if i == 0 {
-                    windows::dns_set_args(iface, server)
+            for (i, args) in windows::dns_restore_args(iface, servers, via_dhcp)
+                .into_iter()
+                .enumerate()
+            {
+                let label = if via_dhcp {
+                    "source=dhcp".to_string()
                 } else {
-                    windows::dns_add_args(iface, server, i + 1)
+                    servers.get(i).cloned().unwrap_or_default()
                 };
                 match run("netsh", &args) {
-                    Ok(_) => aetherlink_netstack::debug_log(&format!("restore_dns: {server} ok")),
+                    Ok(_) => aetherlink_netstack::debug_log(&format!("restore_dns: {label} ok")),
                     Err(e) => {
-                        aetherlink_netstack::debug_log(&format!("restore_dns: {server}: {e}"));
-                        issues.push(format!("dns {server}: {e}"));
+                        aetherlink_netstack::debug_log(&format!("restore_dns: {label}: {e}"));
+                        issues.push(format!("dns {label}: {e}"));
                     }
                 }
             }
@@ -1144,6 +1151,7 @@ impl Platform for FakePlatform {
                 })
                 .collect(),
             dns_servers: self.dns.clone(),
+            dns_via_dhcp: false,
         })
     }
 

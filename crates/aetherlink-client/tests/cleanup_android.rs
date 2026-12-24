@@ -30,6 +30,7 @@ fn plant_crash_state(path: &Path) {
         snapshot: Snapshot {
             routes: vec![],
             dns_servers: vec!["192.168.1.1".to_string()],
+            dns_via_dhcp: false,
         },
         applied: vec![
             AppliedChange::DefaultViaTun,

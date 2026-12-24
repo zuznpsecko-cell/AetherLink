@@ -138,6 +138,7 @@ fn cleanup_consumes_state_file_idempotently() {
     let snap = aetherlink_netstack::tun::Snapshot {
         routes: vec![],
         dns_servers: vec!["192.168.1.1".to_string()],
+        dns_via_dhcp: false,
     };
     snap.save(&path).expect("save");
     // When: force cleanup twice → Then: both Ok, file consumed.
@@ -155,6 +156,7 @@ fn cleanup_replays_empty_applied_log() {
         snapshot: aetherlink_netstack::tun::Snapshot {
             routes: vec![],
             dns_servers: vec!["192.168.1.1".to_string()],
+            dns_via_dhcp: false,
         },
         applied: vec![],
         dns_iface: String::new(),
@@ -385,6 +387,7 @@ fn ipv6_recovery_state_survives_restore_failure() {
         snapshot: Snapshot {
             routes: vec![],
             dns_servers: vec![],
+            dns_via_dhcp: false,
         },
         applied: vec![AppliedChange::Ipv6Block],
         dns_iface: String::new(),

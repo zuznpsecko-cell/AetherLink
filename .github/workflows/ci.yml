@@ -75,6 +75,18 @@ jobs:
         # leaves the decoy stale (DEC-027).
         run: bash deploy/linux/tests/fallback-shipping.sh
 
+      - name: Self-signed certificate contract (installer leaf + rustls)
+        # The installer's openssl line must produce an end-entity leaf
+        # (CA:FALSE, serverAuth, DNS+IP SANs): `openssl req -x509` alone
+        # defaults to CA:TRUE, which rustls refuses as CaUsedAsEndEntity.
+        run: bash deploy/linux/tests/selfsigned-cert.sh
+
+      - name: Server sandbox contract (unit never runs as root)
+        # User/Group=aetherlink, only CAP_NET_BIND_SERVICE, the sandbox keys,
+        # and both installers creating the account before the service can
+        # start; the renew hook re-applies the group after certbot.
+        run: bash deploy/linux/tests/service-sandbox.sh
+
       - name: Fallback site content checks (no build needed)
         # Links, sitemap ↔ pages, duplicate titles, assets, and the G2 rule
         # that no page mentions the tunnel (DEC-027). Seconds, and it fails
@@ -334,13 +346,11 @@ jobs:
           }
           "::notice::all contract scripts passed"
 
-      # Non-blocking **for now**, and deliberately loud: a RustSec advisory
-      # needs a dependency bump, which may not be possible in the same change.
-      # The report is printed and annotated so it cannot be missed; flipping
-      # this to blocking is a one-line change once the tree is clean.
+      # Blocking: the lock bump for rustls, rustls-webpki, webpki-roots and
+      # serde_json cleared the nine open RustSec advisories, so a fresh one
+      # fails the run instead of hiding in the log. `cargo audit` exits
+      # non-zero while any vulnerability is present.
       - name: Dependency audit (RustSec)
-        continue-on-error: true
         run: |
           cargo install cargo-audit --locked
           cargo audit
-          echo "audit-exit=$LASTEXITCODE"

@@ -118,6 +118,11 @@ chmod -R a+rX "$PREFIX/server/fallback"
 
 echo "==> [7/9] TLS identity (Cloudflare wildcard or self-signed)..."
 
+# Detected before the certificate: the printed client config uses
+# outer_sni=$IP when DOMAIN is unset, and the self-signed SAN must cover
+# exactly that name (best-effort, same fallback as the summary at the end).
+IP="$(curl -s --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
+
 issue_letsencrypt() {
   # $1 = domain. Assumes certbot + plugin installed, CLOUDFLARE_API_TOKEN set.
   apt install -y --no-install-recommends certbot python3-certbot-dns-cloudflare
@@ -153,10 +158,17 @@ else
   CN="${DOMAIN:-aetherlink.local}"
   install -d -m 0700 "$PREFIX/certs"
   if [ ! -f "$PREFIX/certs/cert.pem" ]; then
+    # An end-entity leaf, not a CA: rustls rejects a CA:TRUE certificate used
+    # as a leaf (CaUsedAsEndEntity), which made the printed client config
+    # unusable. keyUsage/EKU pin the cert to TLS server auth, and the SAN
+    # covers both the configured name and the IP the client is printed.
     openssl req -x509 -newkey rsa:2048 -nodes \
       -keyout "$PREFIX/certs/key.pem" -out "$PREFIX/certs/cert.pem" \
       -days 825 -subj "/CN=$CN" \
-      -addext "subjectAltName=DNS:$CN" 2>/dev/null
+      -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+      -addext "extendedKeyUsage=serverAuth" \
+      -addext "subjectAltName=DNS:$CN${IP:+,IP:$IP}" 2>/dev/null
     chmod 600 "$PREFIX/certs/key.pem"
   fi
   CERT_PEM="$PREFIX/certs/cert.pem"
@@ -193,6 +205,21 @@ else
 fi
 echo "==> [9/9] Service + firewall + start..."
 install -m 0644 deploy/linux/aetherlink-server.service /etc/systemd/system/
+# Service account for the unit (never root): created before the first
+# start below, and the install root plus any LE lineage are handed to the
+# group so the 0600 config and the certificate keys stay readable by the
+# service user (root keeps write; the renew hook re-applies the group).
+if ! id -u aetherlink >/dev/null 2>&1; then
+  useradd --system --home /nonexistent --shell /usr/sbin/nologin aetherlink
+fi
+chgrp -R aetherlink "$PREFIX"
+chmod -R g+rX "$PREFIX"
+if [ -d /etc/letsencrypt ]; then
+  chgrp -R aetherlink /etc/letsencrypt || true
+  chmod -R g+rX /etc/letsencrypt || true
+  # The Cloudflare token is not the service's business: tighten it back.
+  chmod 600 /etc/letsencrypt/cloudflare.ini 2>/dev/null || true
+fi
 systemctl daemon-reload
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   ufw allow 443/tcp comment 'AetherLink' || true
@@ -205,7 +232,6 @@ systemctl is-active --quiet aetherlink-server || {
   exit 1
 }
 
-IP="$(curl -s --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
 STORED_PSK="$(sed -n 's/^\s*psk:\s*"\(.*\)"/\1/p' "$PREFIX/server.yaml" | head -n 1)"
 SNI="${DOMAIN:-$IP}"
 cat <<EOF

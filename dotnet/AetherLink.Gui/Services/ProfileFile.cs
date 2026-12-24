@@ -52,6 +52,12 @@ public static class ProfileFile
             writer.WriteString("server_addr", profile.ServerAddr.Trim());
             writer.WriteString("outer_sni", profile.OuterSni.Trim());
             writer.WriteString("psk", profile.Psk);
+            if (!string.IsNullOrWhiteSpace(profile.CaPem))
+            {
+                // Only when present: an empty ca_pem must not appear, the
+                // parser distinguishes absent from empty.
+                writer.WriteString("ca_pem", profile.CaPem.Trim());
+            }
             writer.WriteEndObject();
             writer.WriteEndObject();
         }

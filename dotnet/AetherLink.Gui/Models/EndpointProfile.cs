@@ -21,6 +21,15 @@ public sealed partial class EndpointProfile : ObservableObject
     [ObservableProperty]
     public partial string Psk { get; set; } = "";
 
+    /// <summary>
+    /// Optional PEM certificate the server's chain must build to (self-signed
+    /// installs). Travels with the profile on export/import and is written to
+    /// client.tls.ca_pem for the active profile, which is the key the core
+    /// reads.
+    /// </summary>
+    [ObservableProperty]
+    public partial string CaPem { get; set; } = "";
+
     public string Display => string.IsNullOrWhiteSpace(Name) ? "(unnamed)" : Name;
 
     partial void OnNameChanged(string value) => OnPropertyChanged(nameof(Display));
@@ -31,5 +40,6 @@ public sealed partial class EndpointProfile : ObservableObject
         ServerAddr = ServerAddr,
         OuterSni = OuterSni,
         Psk = Psk,
+        CaPem = CaPem,
     };
 }

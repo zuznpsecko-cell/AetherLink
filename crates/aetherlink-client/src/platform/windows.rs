@@ -353,6 +353,56 @@ pub fn dns_dhcp_args(iface: &str) -> Vec<String> {
     ]
 }
 
+/// Whether `netsh interface ip show dnsservers` output reports DHCP as the
+/// DNS source.
+///
+/// The output ships localized (EN/RU are what the server runs with): the
+/// DHCP marker wins when present, the static marker means the list was
+/// pinned by hand. Nothing configured (or an empty probe) reads as DHCP —
+/// with no captured list there is nothing to pin, so handing the interface
+/// back to the network is the harmless direction.
+#[must_use]
+pub fn parse_dns_via_dhcp(output: &str) -> bool {
+    const DHCP: [&str; 2] = [
+        "DNS servers configured through DHCP",
+        "DNS-серверы, настроенные через DHCP",
+    ];
+    const STATIC: [&str; 2] = [
+        "Statically Configured DNS servers",
+        "Статически настроенные DNS-серверы",
+    ];
+    if DHCP.iter().any(|m| output.contains(m)) {
+        return true;
+    }
+    if STATIC.iter().any(|m| output.contains(m)) {
+        return false;
+    }
+    // Unknown text with addresses: treat as static (the recorded list is
+    // the only thing we can faithfully restore).
+    output.trim().is_empty() || output.contains("No DNS servers configured")
+}
+
+/// Arg vectors restoring DNS according to the recorded source: a DHCP
+/// origin resets with one `source=dhcp` call; a static origin replays the
+/// captured list (first `set`, then `add index=N` per extra server).
+#[must_use]
+pub fn dns_restore_args(iface: &str, servers: &[String], via_dhcp: bool) -> Vec<Vec<String>> {
+    if via_dhcp {
+        return vec![dns_dhcp_args(iface)];
+    }
+    servers
+        .iter()
+        .enumerate()
+        .map(|(i, server)| {
+            if i == 0 {
+                dns_set_args(iface, server)
+            } else {
+                dns_add_args(iface, server, i + 1)
+            }
+        })
+        .collect()
+}
+
 /// Arg vector for `netsh interface ipv4 set interface` metric.
 pub fn iface_metric_args(name: &str, metric: u32) -> Result<Vec<String>> {
     if name.is_empty() {
@@ -475,6 +525,26 @@ pub fn read_ipconfig_text() -> Result<String> {
 /// Run `ipconfig /all` and return DNS servers (read-only, no privileges needed).
 pub fn read_dns() -> Result<Vec<String>> {
     Ok(parse_ipconfig(&read_ipconfig_text()?).0)
+}
+
+/// Run `netsh interface ip show dnsservers` and report whether the source
+/// is DHCP (read-only, no privileges needed).
+pub fn read_dns_via_dhcp() -> Result<bool> {
+    let out = super::run_output(
+        "netsh",
+        &[
+            "interface".to_string(),
+            "ip".to_string(),
+            "show".to_string(),
+            "dnsservers".to_string(),
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(ClientError::PlatformError(
+            "netsh dnsservers failed".to_string(),
+        ));
+    }
+    Ok(parse_dns_via_dhcp(&decode_cmd_output(&out.stdout)))
 }
 
 /// Install and verify a persistent outbound IPv6 block in the effective policy.

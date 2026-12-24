@@ -12,10 +12,10 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, LazyLock, Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -90,6 +90,68 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 512;
 
 /// Default stream/flow cap per connection, matching `config::ServerConfig`.
 pub const DEFAULT_MAX_STREAMS: usize = 4096;
+
+/// Per-source-IP cap on handshakes that have not reached a served path
+/// (TLS + AUTH still running). Without it one address can open hundreds of
+/// connections and spend the whole handshake deadline in each, denying
+/// everybody else the connection slots. Connections that reached the
+/// tunnel or the static site do not count against it.
+pub const MAX_PENDING_PER_IP: usize = 128;
+
+/// Live pending-handshake counts per source address.
+static PENDING_PER_IP: LazyLock<Mutex<HashMap<IpAddr, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How many connections from `ip` are inside TLS+AUTH right now (tests).
+#[must_use]
+pub fn pending_handshakes(ip: &IpAddr) -> usize {
+    PENDING_PER_IP
+        .lock()
+        .map(|m| m.get(ip).copied().unwrap_or(0))
+        .unwrap_or(0)
+}
+
+/// RAII occupancy of one per-IP pending slot: `try_new` sheds over the
+/// cap, `release` hands the count over once a served path is reached, and
+/// drop frees it on every early return (and on panic).
+struct PendingSlot(Option<IpAddr>);
+
+impl PendingSlot {
+    fn try_new(ip: IpAddr) -> Option<Self> {
+        let mut map = PENDING_PER_IP.lock().ok()?;
+        let count = map.entry(ip).or_insert(0);
+        if *count >= MAX_PENDING_PER_IP {
+            return None;
+        }
+        *count += 1;
+        Some(PendingSlot(Some(ip)))
+    }
+
+    /// Stop counting: the connection reached tunnel/static service.
+    fn release(mut self) {
+        self.free();
+    }
+
+    fn free(&mut self) {
+        if let Some(ip) = self.0.take() {
+            if let Ok(mut map) = PENDING_PER_IP.lock() {
+                match map.get_mut(&ip) {
+                    Some(count) if *count > 1 => *count -= 1,
+                    Some(_) => {
+                        map.remove(&ip);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.free();
+    }
+}
 
 impl ServerCtx {
     /// Claim a connection slot, or `None` when the cap is already reached.
@@ -1169,6 +1231,20 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         .map(|a| a.to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
+    // Per-IP pending cap: shed (clean EOF — the socket is dropped) instead
+    // of queueing when this address already owns MAX_PENDING_PER_IP
+    // unfinished handshakes. Released the moment a served path is reached.
+    let mut pending = match sock.peer_addr().map(|a| a.ip()) {
+        Ok(ip) => match PendingSlot::try_new(ip) {
+            Some(slot) => Some(slot),
+            None => {
+                debug_log("accept: per-IP pending handshake cap reached, shedding socket");
+                return Path::Closed;
+            }
+        },
+        Err(_) => None,
+    };
+
     // Nagle would stall our small per-frame writes behind delayed ACKs.
     // Leave SO_SNDBUF/SO_RCVBUF unlocked so Linux tcp_rmem/tcp_wmem auto-tunes
     // dynamically up to 16 MiB without triggering SOCK_*BUF_LOCK.
@@ -1202,6 +1278,7 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             &ctx.psk,
             &ctx.cache,
             &mut consumed,
+            Instant::now() + tls::DEFAULT_HANDSHAKE_TIMEOUT,
         );
         let _ = stream.get_ref().set_read_timeout(None);
         let _ = stream.get_ref().set_write_timeout(None);
@@ -1210,6 +1287,11 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
     let sess = match auth {
         Ok(s) => {
             debug_log("accept: auth ok, tunnel");
+            // Reached a served path: stop counting this connection as a
+            // pending handshake (the per-IP cap only guards the handshake).
+            if let Some(slot) = pending.take() {
+                slot.release();
+            }
             s
         }
         Err(e) => {
@@ -1230,6 +1312,10 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             };
             if hostile {
                 return Path::Closed;
+            }
+            // The static site is a served path too: not pending anymore.
+            if let Some(slot) = pending.take() {
+                slot.release();
             }
             serve_static(&mut stream, &ctx.site, &consumed);
             return Path::Static;

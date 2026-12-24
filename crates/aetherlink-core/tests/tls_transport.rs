@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aetherlink_core::tls;
 
@@ -48,6 +49,52 @@ fn tls13_handshake_negotiates_http11_and_echoes() {
     tls.read_exact(&mut back).expect("read");
     assert_eq!(&back, b"ping");
     server.join().expect("server thread");
+}
+
+#[test]
+fn slow_client_hello_hits_the_overall_handshake_deadline() {
+    // Given: a 700 ms handshake deadline and a peer that trickles a
+    // ClientHello one byte at a time. Every individual read completes well
+    // inside any per-read timeout, so only an *overall* deadline stops it.
+    let server_cfg = tls_common::server_tls_config();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        let (sock, _) = listener.accept().expect("accept");
+        let started = Instant::now();
+        let outcome = tls::accept_tls_with_timeout(sock, &server_cfg, Duration::from_millis(700));
+        (outcome, started.elapsed())
+    });
+
+    // When: a TLS record header claiming 512 payload bytes, then one byte
+    // every 150 ms until the server gives up or three seconds pass.
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    sock.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    sock.write_all(&[0x16, 0x03, 0x01, 0x02, 0x00])
+        .expect("record header");
+    let trickle = Instant::now();
+    for _ in 0..40 {
+        if trickle.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        if sock.write_all(&[0xAA]).is_err() {
+            break; // server closed on its deadline
+        }
+    }
+
+    // Then: the handshake failed on the deadline (measured server-side, so
+    // the client's own loop cannot mask it), not after the peer stopped.
+    let (outcome, elapsed) = server.join().expect("server thread");
+    assert!(
+        outcome.is_err(),
+        "a trickling peer must not complete a handshake"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the deadline must be overall, not per read: took {elapsed:?}"
+    );
 }
 
 #[test]
