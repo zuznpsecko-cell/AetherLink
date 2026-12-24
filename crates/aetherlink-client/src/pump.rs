@@ -5,6 +5,8 @@
 //! mux bytes come back via `receive_mux` (DATA/DATAGRAM -> IP packet into
 //! TUN). Tamper, unknown ids and non-DATA inbound fail closed: `Err` and
 //! nothing is written to TUN.
+//!
+//! TCP bytes for an app wait in [`Downlink`] until the app has confirmed them.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
@@ -15,12 +17,13 @@ use aetherlink_frame::codec::FrameHeader;
 use aetherlink_mux::manager::{MuxManager, SealedFrame};
 use aetherlink_netstack::smoltcp_wrapper::{
     build_tcp_packet_window, build_tcp_synack_mss, build_udp_packet, parse_ipv4_packet,
-    ParsedPayload,
+    ParsedPayload, TcpSegment,
 };
 use aetherlink_netstack::tun::TunPackets;
-use aetherlink_protocol::{FrameType, VIRTUAL_DNS_PORT};
+use aetherlink_protocol::{FrameType, DATA_FLOW_CONTROL, VIRTUAL_DNS_PORT};
 
 use crate::dns_split::DirectRouter;
+use crate::downlink::{Downlink, Segment, LONG_QUEUE};
 use crate::{ClientError, Result};
 
 /// One tracked flow (client side of the 5-tuple).
@@ -107,6 +110,22 @@ const MAX_DATA_CHUNK: usize = 16_384;
 /// Retransmit (`DupAckThreshold = 3`) without ACK storms.
 const MAX_DUPACKS_PER_GAP: u8 = 4;
 
+/// Step of the downlink timers, and the pause after the TUN refused a packet.
+const DOWNLINK_TICK: Duration = Duration::from_millis(50);
+
+/// Room for the downlink queues of all apps that read too slowly. One of them
+/// may fill an eighth of what is left, so the more there are, the less each gets.
+const QUEUES_ROOM: usize = 16 * 1024 * 1024;
+
+/// Cap on all downlink queues together if the server does not obey
+/// WINDOW_UPDATE. Beyond it the longest one is given up.
+const QUEUES_MAX: usize = 48 * 1024 * 1024;
+
+/// The same if it does. It should not get there: this has to be more than what
+/// is on its way until the server hears of its limits. At 1 Gbit/s and 150 ms
+/// a hundred slow downloads at once came to 95 MiB.
+const LIMITED_QUEUES_MAX: usize = 128 * 1024 * 1024;
+
 /// One terminated TCP flow: the app completes TCP against us, only payload
 /// crosses the mux (OPEN once, then DATA per segment).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,14 +137,10 @@ struct TcpFlow {
     client_port: u16,
     server_ip: Ipv4Addr,
     server_port: u16,
-    /// Maximum segment payload size toward the client (`536..=TCP_MSS`).
-    peer_mss: usize,
     /// Client initial sequence (from SYN).
     client_isn: u32,
-    /// Our initial sequence (SYN-ACK).
+    /// Our initial sequence (SYN-ACK); [`Downlink`] counts on from it.
     server_iss: u32,
-    /// Next sequence number we will send.
-    server_next: u32,
     /// Contiguous in-order payload bytes accepted from the client (`RCV.NXT`).
     client_bytes: u32,
     /// Number of sealed frames belonging to this flow currently in `in_flight`.
@@ -158,6 +173,24 @@ impl TcpFlow {
     }
 }
 
+/// Control frame without an AEAD body (PING, RST, WINDOW_UPDATE): the outer
+/// TLS protects it, and its generation is no nonce input, so 0 is correct.
+fn control_frame(frame_type: FrameType, stream_id: u16, value: u32) -> SealedFrame {
+    let mut body = vec![0u8; 16];
+    body[..4].copy_from_slice(&value.to_be_bytes());
+    SealedFrame {
+        header: FrameHeader {
+            length: 16,
+            frame_type,
+            flags: 0,
+            stream_id,
+            sequence: 0,
+            generation: 0,
+        },
+        ciphertext: body,
+    }
+}
+
 /// Terminating bridge between TUN packets and sealed mux frames.
 pub struct DataPump {
     mux: MuxManager,
@@ -182,6 +215,16 @@ pub struct DataPump {
     ack_pending: Vec<FlowKey>,
     /// Flows held back at zero window; reopened as soon as buffer room returns.
     throttled: Vec<FlowKey>,
+    /// What each app still has to receive. An entry outlives its flow until
+    /// the app has confirmed the last byte and the FIN.
+    downlink: HashMap<FlowKey, Downlink>,
+    /// Next run of the downlink timers.
+    next_tick: Instant,
+    /// The TUN refused a packet: no downlink segments before this time.
+    tun_retry_at: Option<Instant>,
+    /// The server obeys WINDOW_UPDATE ([`DATA_FLOW_CONTROL`]); older ones end
+    /// the session on it.
+    flow_control: bool,
     /// Optional lazy DNS split (domain rules / RU preset): observes DNS
     /// answers before they reach TUN and installs direct host routes.
     router: Option<Arc<DirectRouter>>,
@@ -197,22 +240,7 @@ impl DataPump {
     /// Create with session traffic keys (`tx` seals, `rx` opens).
     #[must_use]
     pub fn new_split(tx: [u8; 32], rx: [u8; 32], pad_multiple: usize) -> Self {
-        Self {
-            mux: MuxManager::new(),
-            tx,
-            rx,
-            pad: pad_multiple,
-            by_tuple: HashMap::new(),
-            by_id: HashMap::new(),
-            tcp: HashMap::new(),
-            tcp_by_id: HashMap::new(),
-            iss_next: 1_000_000,
-            next_reap: Instant::now() + REAP_INTERVAL,
-            in_flight: VecDeque::new(),
-            ack_pending: Vec::new(),
-            throttled: Vec::new(),
-            router: None,
-        }
+        Self::with_mux(MuxManager::new(), tx, rx, pad_multiple)
     }
 
     /// Reuse an established session mux (post-handshake) with traffic keys.
@@ -247,6 +275,10 @@ impl DataPump {
             in_flight: VecDeque::new(),
             ack_pending: Vec::new(),
             throttled: Vec::new(),
+            downlink: HashMap::new(),
+            next_tick: Instant::now() + DOWNLINK_TICK,
+            tun_retry_at: None,
+            flow_control: false,
             router,
         }
     }
@@ -257,7 +289,8 @@ impl DataPump {
     /// Emits a clean local TCP `RST` toward TUN for each open inner TCP flow
     /// tied to the dead mux session (so local applications immediately retry
     /// instead of hanging until timeout) and installs the new session keys/mux
-    /// without tearing down the OS TUN interface, routes, or DNS.
+    /// without tearing down the OS TUN interface, routes, or DNS. Streams the
+    /// server had already finished keep delivering what is still queued.
     pub fn reset_transport(
         &mut self,
         mux: MuxManager,
@@ -276,13 +309,15 @@ impl DataPump {
                 false,
                 false,
                 true,
-                flow.server_next,
+                self.send_next(flow),
                 flow.expected_client_seq(),
                 0,
                 &[],
             );
             let _ = tun.send_packet(&rst);
         }
+        self.downlink.retain(|fk, _| !self.tcp.contains_key(fk));
+        self.flow_control = false;
         self.mux = mux;
         self.tx = tx;
         self.rx = rx;
@@ -311,6 +346,186 @@ impl DataPump {
         let iss = self.iss_next;
         self.iss_next = self.iss_next.wrapping_add(1);
         iss
+    }
+
+    /// Next sequence number toward the app (`SND.NXT`).
+    fn send_next(&self, flow: &TcpFlow) -> u32 {
+        self.downlink
+            .get(&flow.key)
+            .map_or(flow.server_iss.wrapping_add(1), Downlink::next_seq)
+    }
+
+    /// Run `act` on the downlink of `fk` with a writer for its segments.
+    fn with_downlink<T>(
+        &mut self,
+        fk: &FlowKey,
+        now: Instant,
+        tun: &mut dyn TunPackets,
+        act: impl FnOnce(&mut Downlink, &mut dyn FnMut(Segment<'_>) -> bool) -> T,
+    ) -> Option<T> {
+        let current = self
+            .tcp
+            .get(fk)
+            .map(|flow| (flow.ack_seq(), self.adv_window_for(flow)));
+        let link = self.downlink.get_mut(fk)?;
+        if let Some(last_ack) = current {
+            link.last_ack = last_ack;
+        }
+        let (ack_num, window) = link.last_ack;
+        let tun_retry_at = &mut self.tun_retry_at;
+        let mut write = |seg: Segment<'_>| {
+            // A refused write can take a second (Linux, Android), so one is
+            // enough: the other flows wait for the next tick as well.
+            if tun_retry_at.is_some_and(|at| now < at) {
+                return false;
+            }
+            let pkt = build_tcp_packet_window(
+                fk.dst,
+                fk.src,
+                fk.dst_port,
+                fk.src_port,
+                false,
+                true,
+                seg.psh,
+                seg.fin,
+                false,
+                seg.seq,
+                ack_num,
+                window,
+                seg.payload,
+            );
+            let sent = tun.send_packet(&pkt);
+            if let Err(e) = &sent {
+                aetherlink_netstack::debug_log(&format!(
+                    "pump: tcp {}:{} segment refused by the TUN: {e}, kept",
+                    fk.src, fk.src_port
+                ));
+                *tun_retry_at = Some(Instant::now() + DOWNLINK_TICK);
+            }
+            sent.is_ok()
+        };
+        Some(act(link, &mut write))
+    }
+
+    /// Does a download wait for an ACK that is due any moment? The pump thread
+    /// must not sleep then, see [`Downlink::expects_room`].
+    pub(crate) fn expects_ack(&self, now: Instant) -> bool {
+        self.downlink.values().any(|link| link.expects_room(now))
+    }
+
+    /// The app confirmed bytes or moved its window: go on sending.
+    fn on_app_ack(&mut self, fk: &FlowKey, seg: &TcpSegment, tun: &mut dyn TunPackets) {
+        let now = Instant::now();
+        let bare = seg.payload.is_empty() && !seg.fin;
+        self.with_downlink(fk, now, tun, |link, write| {
+            link.on_ack(seg.ack_num, seg.window, bare, now, write);
+        });
+        let Some(link) = self.downlink.get(fk) else {
+            return;
+        };
+        if link.is_done() && !self.tcp.contains_key(fk) {
+            self.downlink.remove(fk);
+        }
+    }
+
+    /// Repeat what stayed unanswered, retry what the TUN refused, give up on
+    /// apps that are gone.
+    fn run_downlink_timers(
+        &mut self,
+        now: Instant,
+        tun: &mut dyn TunPackets,
+        out: &mut Vec<SealedFrame>,
+    ) {
+        let due: Vec<FlowKey> = self
+            .downlink
+            .iter()
+            .filter(|(_, link)| link.is_due(now))
+            .map(|(fk, _)| *fk)
+            .collect();
+        for fk in due {
+            let answers =
+                self.with_downlink(&fk, now, tun, |link, write| link.on_timer(now, write));
+            if answers == Some(false) {
+                self.reset_flow(&fk, "the app does not answer", tun, out);
+            }
+        }
+    }
+
+    /// Keep the downlink queues short: tell the server how much it may send on
+    /// the streams whose apps read too slowly.
+    fn limit_streams(&mut self, tun: &mut dyn TunPackets, out: &mut Vec<SealedFrame>) {
+        let mut total: usize = self.downlink.values().map(Downlink::queued).sum();
+        let max = if self.flow_control {
+            LIMITED_QUEUES_MAX
+        } else {
+            QUEUES_MAX
+        };
+        while total > max {
+            let queues = self.downlink.iter().map(|(fk, link)| (link.queued(), *fk));
+            let Some((queued, fk)) = queues.max_by_key(|(queued, _)| *queued) else {
+                break;
+            };
+            total -= queued;
+            self.reset_flow(&fk, "too much unread data", tun, out);
+        }
+        if !self.flow_control {
+            return;
+        }
+        let share = (QUEUES_ROOM.saturating_sub(total) / 8).max(LONG_QUEUE);
+        let mut limits = Vec::new();
+        // Without a stream id the server has nothing left to send.
+        for flow in self.tcp.values() {
+            if let (Some(id), Some(link)) = (flow.id, self.downlink.get_mut(&flow.key)) {
+                limits.extend(link.next_limit(share).map(|limit| (id, limit)));
+            }
+        }
+        for (id, limit) in limits {
+            let frame = control_frame(FrameType::WindowUpdate, id, limit);
+            self.push_frame(out, frame, None);
+        }
+    }
+
+    /// Give up on a flow: RST to the app and, if the stream lives, the server.
+    fn reset_flow(
+        &mut self,
+        fk: &FlowKey,
+        why: &str,
+        tun: &mut dyn TunPackets,
+        out: &mut Vec<SealedFrame>,
+    ) {
+        aetherlink_netstack::debug_log(&format!(
+            "pump: tcp {}:{} -> {}:{} reset: {why}",
+            fk.src, fk.src_port, fk.dst, fk.dst_port
+        ));
+        if let Some(link) = self.downlink.get(fk) {
+            let rst = build_tcp_packet_window(
+                fk.dst,
+                fk.src,
+                fk.dst_port,
+                fk.src_port,
+                false,
+                true,
+                false,
+                false,
+                true,
+                link.next_seq(),
+                link.last_ack.0,
+                0,
+                &[],
+            );
+            let _ = tun.send_packet(&rst);
+        }
+        out.extend(self.forget_tcp(fk, true));
+    }
+
+    /// Give up the UDP flow silent the longest if every stream id is taken.
+    /// The RST returned has to go out before the OPEN that needs the room.
+    fn make_room(&mut self) -> Option<SealedFrame> {
+        let id = self.mux.make_room()?;
+        self.by_id.remove(&id);
+        self.by_tuple.retain(|_, flow_id| *flow_id != id);
+        aetherlink_netstack::debug_log(&format!("pump: ids used up, idle udp id={id} closed"));
+        Some(control_frame(FrameType::Rst, id, 0))
     }
 
     /// Seal the upstream half-close signal for a flow (one empty DATA).
@@ -348,7 +563,9 @@ impl DataPump {
         payload: &[u8],
     ) -> Result<Vec<SealedFrame>> {
         let mut open_frame = None;
+        let mut evicted = None;
         if flow.id.is_none() {
+            evicted = self.make_room();
             let id = match self
                 .mux
                 .open_tcp(&flow.server_ip.to_string(), flow.server_port)
@@ -400,8 +617,8 @@ impl DataPump {
             }
         }
         flow.client_bytes = flow.client_bytes.wrapping_add(payload.len() as u32);
-        let mut frames = Vec::with_capacity(1 + data_frames.len());
-        if let Some(open) = open_frame {
+        let mut frames = Vec::with_capacity(2 + data_frames.len());
+        for open in evicted.into_iter().chain(open_frame) {
             self.push_frame(&mut frames, open, None);
         }
         for data in data_frames {
@@ -508,7 +725,7 @@ impl DataPump {
             false,
             false,
             false,
-            flow.server_next,
+            self.send_next(&flow),
             flow.ack_seq(),
             win,
             &[],
@@ -535,6 +752,7 @@ impl DataPump {
     /// Forget a TCP flow everywhere.
     fn forget_tcp(&mut self, fk: &FlowKey, announce: bool) -> Vec<SealedFrame> {
         let mut out = Vec::new();
+        self.downlink.remove(fk);
         let Some(flow) = self.tcp.remove(fk) else {
             return out;
         };
@@ -551,20 +769,7 @@ impl DataPump {
                 // tears down its upstream relay worker & socket instead of merely
                 // half-closing `Shutdown::Write` (which left aborted 25 MB Speedtest
                 // downloads flooding the outer TLS link throughout the Upload phase).
-                // RST carries no AEAD body (the ciphertext is zeroed filler and
-                // the server never opens it), so its generation is inert: 0.
-                let rst = SealedFrame {
-                    header: FrameHeader {
-                        length: 16,
-                        frame_type: FrameType::Rst,
-                        flags: 0,
-                        stream_id: id,
-                        sequence: 0,
-                        generation: 0,
-                    },
-                    ciphertext: vec![0u8; 16],
-                };
-                self.push_frame(&mut out, rst, None);
+                self.push_frame(&mut out, control_frame(FrameType::Rst, id, 0), None);
             }
             let _ = self.mux.close(id);
         }
@@ -572,6 +777,7 @@ impl DataPump {
     }
 
     /// Forget half-closed flows whose peer never answered (bounds id use).
+    /// While the app still has bytes to read, the downlink timers decide.
     fn reap_half_closed(&mut self, now: Instant) -> Vec<SealedFrame> {
         let mut out = Vec::new();
         let stale: Vec<FlowKey> = self
@@ -580,6 +786,10 @@ impl DataPump {
             .filter(|f| {
                 f.closed_at
                     .is_some_and(|t| now.duration_since(t) > HALF_CLOSED_GRACE)
+                    && self
+                        .downlink
+                        .get(&f.key)
+                        .is_none_or(|link| link.queued() == 0)
             })
             .map(|f| f.key)
             .collect();
@@ -590,8 +800,10 @@ impl DataPump {
     }
 
     /// Forget UDP flows that went silent (bounds id use: every DNS query
-    /// used to keep its id for the whole session).
-    fn reap_idle_udp(&mut self, now: Instant) {
+    /// used to keep its id for the whole session). The server hears it too:
+    /// it cannot know that a UDP flow is over, and its table is just as small.
+    fn reap_idle_udp(&mut self, now: Instant) -> Vec<SealedFrame> {
+        let mut out = Vec::new();
         let stale: Vec<(FlowKey, u16)> = self
             .by_tuple
             .iter()
@@ -608,14 +820,17 @@ impl DataPump {
             self.by_tuple.remove(&fk);
             self.by_id.remove(&id);
             let _ = self.mux.close(id);
+            self.push_frame(&mut out, control_frame(FrameType::Rst, id, 0), None);
         }
+        out
     }
 
     /// Drain all queued TUN packets, returning sealed frames upstream.
     ///
     /// New 5-tuples yield OPEN (seq 0) + first DATA/DATAGRAM; known TCP
     /// flows with empty payload (pure ACKs) yield nothing; truncated or
-    /// unsupported packets are dropped fail-closed.
+    /// unsupported packets are dropped fail-closed. An error ends the drain;
+    /// it is returned only if there are no frames that would be lost with it.
     pub fn poll_once(&mut self, tun: &mut dyn TunPackets) -> Result<Vec<SealedFrame>> {
         // Sweep for finished flows once a second: ids are a scarce
         // resource (the mux caps them) and a session outlives thousands
@@ -625,14 +840,31 @@ impl DataPump {
         if now >= self.next_reap {
             self.next_reap = now + REAP_INTERVAL;
             out.extend(self.reap_half_closed(now));
-            self.reap_idle_udp(now);
+            out.extend(self.reap_idle_udp(now));
         }
-        while let Some(raw) = tun.try_recv()? {
-            if let Some(frames) = self.pump_one(&raw, tun)? {
-                out.extend(frames);
+        let drained = loop {
+            match tun.try_recv() {
+                Ok(Some(raw)) => match self.pump_one(&raw, tun) {
+                    Ok(frames) => out.extend(frames.into_iter().flatten()),
+                    Err(e) => break Err(e),
+                },
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e.into()),
             }
+        };
+        if now >= self.next_tick {
+            self.next_tick = now + DOWNLINK_TICK;
+            self.run_downlink_timers(now, tun, &mut out);
+            self.limit_streams(tun, &mut out);
         }
-        Ok(out)
+        match drained {
+            Err(e) if out.is_empty() => Err(e),
+            Err(e) => {
+                aetherlink_netstack::debug_log(&format!("pump: tun drain error: {e}"));
+                Ok(out)
+            }
+            Ok(()) => Ok(out),
+        }
     }
 
     fn pump_one(
@@ -673,6 +905,11 @@ impl DataPump {
                     let frames = self.forget_tcp(&fk, true);
                     return Ok(Some(frames));
                 }
+                // Before the lookup below: the app keeps confirming bytes
+                // after the server has ended the flow.
+                if seg.ack && !seg.syn {
+                    self.on_app_ack(&fk, &seg, tun);
+                }
                 // Bare SYN on an unknown flow opens termination.
                 if !self.tcp.contains_key(&fk) {
                     if seg.syn && !seg.ack {
@@ -688,10 +925,8 @@ impl DataPump {
                             client_port: seg.src_port,
                             server_ip: parsed.dst,
                             server_port: seg.dst_port,
-                            peer_mss,
                             client_isn: seg.seq,
                             server_iss: iss,
-                            server_next: iss.wrapping_add(1),
                             client_bytes: 0,
                             queued_frames: 0,
                             dupacks: 0,
@@ -699,6 +934,10 @@ impl DataPump {
                             closed_at: None,
                         };
                         self.send_synack(&flow, tun)?;
+                        // Replaces what an earlier connection of this port
+                        // may have left undelivered.
+                        self.downlink
+                            .insert(fk, Downlink::new(iss, peer_mss, seg.window));
                         aetherlink_netstack::debug_log(&format!(
                             "pump: tcp synack {src}:{sport} -> {dst}:{dport} mss={TCP_MSS}",
                             src = parsed.src,
@@ -743,34 +982,14 @@ impl DataPump {
                 // FINs, ignore late payload, and keep inbound open until the
                 // upstream peer finishes answering.
                 if flow.state == TcpState::HalfClosed {
-                    if seg.fin {
-                        let fin_seq = flow
-                            .client_isn
-                            .wrapping_add(1)
-                            .wrapping_add(flow.client_bytes);
-                        if seg.seq == fin_seq {
-                            let reack = build_tcp_packet_window(
-                                flow.server_ip,
-                                flow.client_ip,
-                                flow.server_port,
-                                flow.client_port,
-                                false,
-                                true,
-                                false,
-                                flow.id.is_none(),
-                                false,
-                                flow.server_next,
-                                flow.expected_client_seq(),
-                                self.adv_window_for(&flow),
-                                &[],
-                            );
-                            if let Err(e) = tun.send_packet(&reack) {
-                                self.tcp.insert(fk, flow);
-                                return Err(e.into());
-                            }
-                        }
-                    }
+                    let fin_seq = flow
+                        .client_isn
+                        .wrapping_add(1)
+                        .wrapping_add(flow.client_bytes);
                     self.tcp.insert(fk, flow);
+                    if seg.fin && seg.seq.wrapping_add(seg.payload.len() as u32) == fin_seq {
+                        self.emit_ack(&fk, tun)?;
+                    }
                     return Ok(None);
                 }
                 // Pure ACKs/keepalives without FIN: silence.
@@ -828,36 +1047,24 @@ impl DataPump {
                     if !payload_slice.is_empty() {
                         frames.extend(self.seal_payload(&fk, &mut flow, payload_slice)?);
                     }
-                    let has_upstream = flow.id.is_some();
                     flow.state = TcpState::HalfClosed;
                     flow.closed_at = Some(Instant::now());
-                    let ack_pkt = build_tcp_packet_window(
-                        flow.server_ip,
-                        flow.client_ip,
-                        flow.server_port,
-                        flow.client_port,
-                        false,
-                        true,
-                        false,
-                        !has_upstream,
-                        false,
-                        flow.server_next,
-                        flow.expected_client_seq(),
-                        self.adv_window_for(&flow),
-                        &[],
-                    );
-                    if let Err(e) = tun.send_packet(&ack_pkt) {
-                        flow.state = TcpState::Established;
-                        flow.closed_at = None;
+                    if flow.id.is_none() {
                         self.tcp.insert(fk, flow);
-                        return Err(e.into());
+                        let now = Instant::now();
+                        self.with_downlink(&fk, now, tun, |link, write| {
+                            link.finish();
+                            link.send(now, write);
+                        });
+                        return Ok(None);
                     }
-                    if !has_upstream {
-                        flow.server_next = flow.server_next.wrapping_add(1);
-                    } else {
-                        self.close_signal(&mut frames, &flow);
-                    }
+                    self.close_signal(&mut frames, &flow);
                     self.tcp.insert(fk, flow);
+                    // Not worth an error, which would lose `frames`: without
+                    // the ACK the app repeats its FIN and gets another one.
+                    if let Err(e) = self.emit_ack(&fk, tun) {
+                        aetherlink_netstack::debug_log(&format!("pump: fin ack send failed: {e}"));
+                    }
                     return Ok(Some(frames));
                 }
                 // Upload buffer full: hold back without advancing sequence and
@@ -903,6 +1110,7 @@ impl DataPump {
                     self.push_frame(&mut frames, sealed, None);
                     Ok(Some(frames))
                 } else {
+                    let evicted = self.make_room();
                     let id = self.mux.open_udp(&parsed.dst.to_string(), dgram.dst_port)?;
                     aetherlink_netstack::debug_log(&format!(
                         "pump: new udp {src}:{sport} -> {dst}:{dport} id={id}",
@@ -927,8 +1135,9 @@ impl DataPump {
                     let data = self
                         .mux
                         .seal_datagram(&self.tx, id, &dgram.payload, self.pad)?;
-                    self.push_frame(&mut frames, open, None);
-                    self.push_frame(&mut frames, data, None);
+                    for frame in evicted.into_iter().chain([open, data]) {
+                        self.push_frame(&mut frames, frame, None);
+                    }
                     Ok(Some(frames))
                 }
             }
@@ -937,9 +1146,10 @@ impl DataPump {
 
     /// Inject one mux frame downstream, emitting IP packet(s) into TUN.
     ///
-    /// Only DATA (TCP) and DATAGRAM (UDP) carry packets; a PING (keepalive
-    /// echo) is accepted and ignored. Anything else, unknown ids, direction
-    /// mismatches and AEAD failures return `Err` with nothing written to TUN.
+    /// Only DATA (TCP) and DATAGRAM (UDP) carry packets; an echoed PING is
+    /// accepted without one. Anything else, unknown ids, direction mismatches
+    /// and AEAD failures return `Err` with nothing written to TUN. TCP bytes
+    /// the app has no room for yet, or the TUN refuses, are sent later.
     pub fn receive_mux(
         &mut self,
         header: &FrameHeader,
@@ -962,78 +1172,41 @@ impl DataPump {
                         return Err(e.into());
                     }
                 };
-                let mut flow = match self.tcp.remove(&key) {
-                    Some(flow) => flow,
-                    None => {
-                        aetherlink_netstack::debug_log(&format!(
-                            "pump: data id={id} without terminated flow, dropped"
-                        ));
-                        return Err(ClientError::RoutingError(format!(
-                            "stream {id} has no terminated flow"
-                        )));
-                    }
+                self.flow_control |= header.flags & DATA_FLOW_CONTROL != 0;
+                let Some(flow) = self.tcp.get_mut(&key) else {
+                    aetherlink_netstack::debug_log(&format!(
+                        "pump: data id={id} without terminated flow, dropped"
+                    ));
+                    return Err(ClientError::RoutingError(format!(
+                        "stream {id} has no terminated flow"
+                    )));
                 };
-                let ack_num = flow.expected_client_seq();
-                let win = self.adv_window_for(&flow);
+                let now = Instant::now();
+                if flow.closed_at.is_some() {
+                    // Still answering: the half-close grace starts over.
+                    flow.closed_at = Some(now);
+                }
                 // Empty DATA = the relay is done with this stream (clean
                 // EOF or a failed relay). Close the app's socket cleanly.
-                if payload.is_empty() {
+                let ended = payload.is_empty();
+                self.with_downlink(&key, now, tun, |link, write| {
+                    if ended {
+                        link.finish();
+                    } else {
+                        link.push(&payload);
+                    }
+                    link.send(now, write);
+                });
+                if ended {
                     aetherlink_netstack::debug_log(&format!("pump: data id={id} closed by peer"));
-                    let fin = build_tcp_packet_window(
-                        flow.server_ip,
-                        flow.client_ip,
-                        flow.server_port,
-                        flow.client_port,
-                        false,
-                        true,
-                        false,
-                        true,
-                        false,
-                        flow.server_next,
-                        ack_num,
-                        win,
-                        &[],
-                    );
-                    let _ = tun.send_packet(&fin);
-                    // Close out every table that holds this flow. The
-                    // `tcp` entry was already removed at the top of this
-                    // match arm (we hold `flow` by value) but earlier
-                    // revisions leaked it here, which kept the FlowKey in
-                    // `tcp` forever and wedged follow-up connections to the
-                    // same (client_ip, client_port, server_ip, server_port)
-                    // tuple until the session died.
+                    // The id is free at once; what the app still has to read
+                    // stays in `downlink`.
                     self.tcp.remove(&key);
                     self.tcp_by_id.remove(&id);
                     self.by_id.remove(&id);
                     self.by_tuple.remove(&key);
                     let _ = self.mux.close(id);
-                    return Ok(());
                 }
-                let mss = flow.peer_mss.max(536);
-                let total_chunks = payload.chunks(mss).len();
-                for (idx, chunk) in payload.chunks(mss).enumerate() {
-                    let pkt = build_tcp_packet_window(
-                        flow.server_ip,
-                        flow.client_ip,
-                        flow.server_port,
-                        flow.client_port,
-                        false,
-                        true,
-                        idx + 1 == total_chunks,
-                        false,
-                        false,
-                        flow.server_next,
-                        ack_num,
-                        win,
-                        chunk,
-                    );
-                    if let Err(e) = tun.send_packet(&pkt) {
-                        self.tcp.insert(key, flow);
-                        return Err(e.into());
-                    }
-                    flow.server_next = flow.server_next.wrapping_add(chunk.len() as u32);
-                }
-                self.tcp.insert(key, flow);
                 Ok(())
             }
             FrameType::UdpDatagram => {
@@ -1083,5 +1256,217 @@ impl DataPump {
                 "inbound frame type {other:?} not allowed"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [17; 32];
+    const APP: Ipv4Addr = Ipv4Addr::new(10, 255, 0, 2);
+    const SITE: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
+
+    #[derive(Default)]
+    struct FakeTun {
+        inbound: VecDeque<Vec<u8>>,
+        outbound: Vec<Vec<u8>>,
+    }
+
+    impl TunPackets for FakeTun {
+        fn try_recv(&mut self) -> aetherlink_netstack::Result<Option<Vec<u8>>> {
+            Ok(self.inbound.pop_front())
+        }
+
+        fn send_packet(&mut self, pkt: &[u8]) -> aetherlink_netstack::Result<()> {
+            self.outbound.push(pkt.to_vec());
+            Ok(())
+        }
+    }
+
+    impl FakeTun {
+        /// Destination ports of the RSTs written since the last call.
+        fn take_resets(&mut self) -> Vec<u16> {
+            self.outbound
+                .drain(..)
+                .filter_map(|raw| {
+                    let packet = parse_ipv4_packet(&raw).expect("valid ip");
+                    packet.tcp().filter(|seg| seg.rst).map(|seg| seg.dst_port)
+                })
+                .collect()
+        }
+    }
+
+    fn key(port: u16, is_udp: bool) -> FlowKey {
+        FlowKey {
+            src: APP,
+            src_port: port,
+            dst: SITE,
+            dst_port: 443,
+            is_udp,
+        }
+    }
+
+    /// Open a stream from `port` and return its id.
+    fn connect(pump: &mut DataPump, tun: &mut FakeTun, port: u16) -> u16 {
+        for (syn, seq, payload) in [(true, 100, b"".as_slice()), (false, 101, b"hi")] {
+            let ack_num = pump
+                .tcp
+                .get(&key(port, false))
+                .map_or(0, |f| pump.send_next(f));
+            tun.inbound.push_back(build_tcp_packet_window(
+                APP, SITE, port, 443, syn, !syn, false, false, false, seq, ack_num, 65_535, payload,
+            ));
+            pump.poll_once(tun).expect("poll");
+        }
+        pump.tcp[&key(port, false)].id.expect("stream opened")
+    }
+
+    /// The server's end of the stream `id`.
+    fn server_of(id: u16) -> MuxManager {
+        let mut server = MuxManager::new();
+        server
+            .register_inbound(id, &SITE.to_string(), 443, false)
+            .expect("register");
+        server
+    }
+
+    /// The server sends one DATA frame on the stream `id`.
+    fn serve(
+        pump: &mut DataPump,
+        tun: &mut FakeTun,
+        server: &mut MuxManager,
+        id: u16,
+        payload: &[u8],
+    ) {
+        let sealed = server.seal_data(&KEY, id, payload, 128).expect("seal");
+        pump.receive_mux(&sealed.header, &sealed.ciphertext, tun)
+            .expect("inject");
+    }
+
+    fn resets(frames: &[SealedFrame]) -> Vec<u16> {
+        frames
+            .iter()
+            .filter(|f| f.header.frame_type == FrameType::Rst)
+            .map(|f| f.header.stream_id)
+            .collect()
+    }
+
+    #[test]
+    fn an_idle_udp_flow_is_closed_on_the_server_too() {
+        let (mut pump, mut tun) = (DataPump::new(KEY, 128), FakeTun::default());
+        for port in [5001, 5002] {
+            tun.inbound
+                .push_back(build_udp_packet(APP, SITE, port, 443, b"query"));
+        }
+        pump.poll_once(&mut tun).expect("poll");
+        let idle = pump.by_tuple[&key(5001, true)];
+        let active = pump.by_tuple[&key(5002, true)];
+        let later = Instant::now() + UDP_IDLE_GRACE + Duration::from_secs(1);
+        pump.by_id.get_mut(&active).expect("flow").last_seen = later;
+        let written_before = pump.in_flight.len();
+
+        let frames = pump.reap_idle_udp(later);
+
+        assert_eq!(resets(&frames), [idle]);
+        assert_eq!(pump.in_flight.len(), written_before + 1);
+        assert!(!pump.mux.is_open(idle) && pump.mux.is_open(active));
+    }
+
+    #[test]
+    fn a_half_closed_flow_lives_as_long_as_its_download_moves() {
+        let (mut pump, mut tun) = (DataPump::new(KEY, 128), FakeTun::default());
+        let id = connect(&mut pump, &mut tun, 5001);
+        let mut server = server_of(id);
+        let fk = key(5001, false);
+        // The app has sent everything (FIN), then it confirms the answer.
+        let from_app = |pump: &mut DataPump, tun: &mut FakeTun, fin: bool| {
+            let seq = 103 + u32::from(!fin);
+            let ack_num = pump.send_next(&pump.tcp[&fk]);
+            tun.inbound.push_back(build_tcp_packet_window(
+                APP, SITE, 5001, 443, false, true, false, fin, false, seq, ack_num, 65_535, b"",
+            ));
+            pump.poll_once(tun).expect("poll");
+        };
+        from_app(&mut pump, &mut tun, true);
+        let late = Instant::now() + HALF_CLOSED_GRACE + Duration::from_secs(60);
+        pump.tcp.get_mut(&fk).expect("flow").closed_at = Some(late);
+
+        serve(&mut pump, &mut tun, &mut server, id, b"answer");
+        assert!(pump.tcp[&fk].closed_at < Some(late), "counts from now on");
+        pump.reap_half_closed(late);
+        assert!(pump.tcp.contains_key(&fk), "the app is still reading");
+
+        from_app(&mut pump, &mut tun, false);
+        pump.reap_half_closed(late);
+        assert!(!pump.tcp.contains_key(&fk) && !pump.mux.is_open(id));
+    }
+
+    #[test]
+    fn a_download_out_of_room_keeps_the_pump_awake() {
+        let (mut pump, mut tun) = (DataPump::new(KEY, 128), FakeTun::default());
+        let id = connect(&mut pump, &mut tun, 5001);
+        let mut server = server_of(id);
+        let before = Instant::now();
+        for awake in [false, true] {
+            serve(&mut pump, &mut tun, &mut server, id, &[0; 40_000]);
+            assert_eq!(pump.expects_ack(before), awake);
+        }
+        assert!(!pump.expects_ack(before + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn unread_data_past_the_cap_costs_the_longest_queues_their_flows() {
+        let (mut pump, mut tun) = (DataPump::new(KEY, 128), FakeTun::default());
+        let greedy = [5001, 5002].map(|port| connect(&mut pump, &mut tun, port));
+        let modest = connect(&mut pump, &mut tun, 5003);
+        for (port, len) in [(5001, QUEUES_MAX), (5002, QUEUES_MAX + 1), (5003, 1024)] {
+            let link = pump.downlink.get_mut(&key(port, false)).expect("flow");
+            link.push(&vec![0; len]);
+        }
+        tun.outbound.clear();
+
+        // A server that obeys WINDOW_UPDATE is about to hear of its limits.
+        pump.flow_control = true;
+        pump.next_tick = Instant::now();
+        let frames = pump.poll_once(&mut tun).expect("poll");
+        assert!(resets(&frames).is_empty() && tun.take_resets().is_empty());
+
+        // An older one goes on sending.
+        pump.flow_control = false;
+        pump.next_tick = Instant::now();
+        let frames = pump.poll_once(&mut tun).expect("poll");
+        assert_eq!(resets(&frames), [greedy[1], greedy[0]]);
+        assert_eq!(tun.take_resets(), [5002, 5001]);
+        assert!(!pump.mux.is_open(greedy[0]) && pump.mux.is_open(modest));
+    }
+
+    #[test]
+    fn a_new_transport_keeps_what_the_old_server_had_finished() {
+        let (mut pump, mut tun) = (DataPump::new(KEY, 128), FakeTun::default());
+        let mut server = MuxManager::new();
+        for port in [5001, 5002] {
+            let id = connect(&mut pump, &mut tun, port);
+            server
+                .register_inbound(id, &SITE.to_string(), 443, false)
+                .expect("register");
+            let payloads: &[&[u8]] = if port == 5001 {
+                &[b"all", b""]
+            } else {
+                &[b"part"]
+            };
+            for payload in payloads {
+                serve(&mut pump, &mut tun, &mut server, id, payload);
+            }
+        }
+        tun.outbound.clear();
+        pump.flow_control = true;
+
+        pump.reset_transport(MuxManager::new(), KEY, KEY, &mut tun);
+
+        assert_eq!(tun.take_resets(), [5002], "only the cut stream");
+        let kept: Vec<FlowKey> = pump.downlink.keys().copied().collect();
+        assert_eq!(kept, [key(5001, false)]);
+        assert!(!pump.flow_control, "a new server");
     }
 }

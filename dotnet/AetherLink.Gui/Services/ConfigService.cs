@@ -35,6 +35,14 @@ internal static class ConfigService
 
     private static string Str(object? v) => v?.ToString() ?? "";
 
+    /// Nothing but whitespace and comments. A file of NULs, which a power cut
+    /// in the middle of a write can leave behind, is not blank but damaged.
+    private static bool IsBlank(string text)
+        => text.Split('\n').Select(line => line.Trim()).All(line => line.Length == 0 || line[0] == '#');
+
+    /// A missing or blank file is an empty config. Anything else that is not a
+    /// config throws: the caller must not take it for "no profiles yet" and
+    /// save over it.
     public static Models.GuiClientConfig Load(string path)
     {
         var cfg = new Models.GuiClientConfig();
@@ -43,8 +51,15 @@ internal static class ConfigService
             return cfg;
         }
 
+        var text = File.ReadAllText(path);
         var des = new DeserializerBuilder().Build();
-        var root = AsMap(des.Deserialize<object>(File.ReadAllText(path)));
+        var parsed = des.Deserialize<object>(text);
+        if (parsed is not IDictionary<object, object?> && !(parsed is null && IsBlank(text)))
+        {
+            throw new InvalidDataException("the file has no `key: value` sections");
+        }
+
+        var root = AsMap(parsed);
         if (root.TryGetValue("client", out var c))
         {
             var m = AsMap(c);
@@ -260,7 +275,46 @@ internal static class ConfigService
         var ser = new SerializerBuilder()
             .WithNamingConvention(NullNamingConvention.Instance)
             .Build();
-        File.WriteAllText(path, ser.Serialize(root));
+        ReplaceFile(path, ser.Serialize(root));
+    }
+
+    /// Writes a complete temp file first and only then puts it in place of the
+    /// old one: a crash, a power cut or a full disk in the middle leaves the
+    /// previous profiles, not half of the new ones.
+    private static void ReplaceFile(string path, string text)
+    {
+        // Through a symlink, not over it.
+        var target = File.Exists(path)
+            ? File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path
+            : path;
+        var temp = target + ".tmp";
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows() && File.Exists(target))
+        {
+            // The file holds PSKs: one closed to other users has to stay closed.
+            options.UnixCreateMode = File.GetUnixFileMode(target);
+        }
+
+        using (var stream = new FileStream(temp, options))
+        using (var writer = new StreamWriter(stream))
+        {
+            writer.Write(text);
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
+        }
+
+        try
+        {
+            File.Move(temp, target, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Another program keeps the file open and does not let it be
+            // replaced (Windows). The text is already safe in the temp file, so
+            // overwrite in place, as every save did before.
+            File.WriteAllText(target, text);
+            File.Delete(temp);
+        }
     }
 
     /// Raw text the core consumes (core parses YAML itself).

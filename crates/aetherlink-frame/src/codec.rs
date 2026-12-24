@@ -39,7 +39,7 @@ pub struct FrameHeader {
     pub length: u32,
     /// Frame type
     pub frame_type: FrameType,
-    /// Flags (reserved for future use)
+    /// Flags (0, except [`aetherlink_protocol::DATA_FLOW_CONTROL`])
     pub flags: u8,
     /// Stream ID (0 for control frames)
     pub stream_id: u16,

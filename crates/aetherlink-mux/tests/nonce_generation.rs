@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 
 use aetherlink_mux::manager::{build_nonce_for, seal_frame_with, MuxManager};
+use aetherlink_mux::MuxError;
 use aetherlink_protocol::{build_nonce, FrameType};
 
 const KEY: [u8; 32] = [0x5Au8; 32];
@@ -165,6 +166,56 @@ fn frames_from_a_newer_generation_are_refused_until_registered() {
     assert!(peer
         .open_data(&KEY, &ahead.header, &ahead.ciphertext)
         .is_err());
+}
+
+#[test]
+fn inbound_registration_follows_the_number_in_the_open_frame() {
+    const ADDR: &str = "93.184.216.34";
+    // Given: an id whose first two OPENs were skipped here (blocked target,
+    // full table); counting along would expect generation 0 now
+    let mut peer = MuxManager::with_max(1);
+    peer.register_inbound_at(9, 2, ADDR, 443, false)
+        .expect("the opener counts");
+    let data = seal_frame_with(
+        &KEY,
+        9,
+        2,
+        1,
+        aetherlink_frame::types::Frame::data(9, 1, b"payload".to_vec()),
+        128,
+    )
+    .expect("seal");
+    // Then: its frames open
+    assert_eq!(
+        peer.open_data(&KEY, &data.header, &data.ciphertext)
+            .expect("open"),
+        b"payload"
+    );
+    // When: a number that is not newer comes in, whether the id is still open
+    // or not -> Then: refused, because replies would repeat nonces
+    let refuse_old = |peer: &mut MuxManager, live: Option<u32>| {
+        for old in 0..=2 {
+            assert!(matches!(
+                peer.register_inbound_at(9, old, ADDR, 443, false),
+                Err(MuxError::StaleGeneration { .. })
+            ));
+        }
+        assert_eq!(peer.generation(9), live, "the table is unchanged");
+    };
+    refuse_old(&mut peer, Some(2));
+    peer.close(9).expect("close");
+    refuse_old(&mut peer, None);
+    // When: a newer one comes in -> Then: it replaces an older open one, even
+    // in a full table
+    for newer in [3, 7] {
+        peer.register_inbound_at(9, newer, ADDR, 443, false)
+            .expect("newer");
+        assert_eq!(peer.generation(9), Some(newer));
+    }
+    // And: neither a bad target nor a missing place costs the open one its id
+    assert!(peer.register_inbound_at(9, 8, ADDR, 0, false).is_err());
+    assert!(peer.register_inbound_at(11, 0, ADDR, 443, false).is_err());
+    assert_eq!((peer.generation(9), peer.generation(11)), (Some(7), None));
 }
 
 #[test]

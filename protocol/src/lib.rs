@@ -207,6 +207,15 @@ impl TryFrom<u8> for FrameType {
     }
 }
 
+/// Flag in the DATA frames of a server that obeys WINDOW_UPDATE.
+///
+/// A client sends WINDOW_UPDATE only after seeing this flag, because servers
+/// that do not know the frame end the session on it. The body starts with a
+/// `u32` (BE): how many payload bytes of the stream the server may send in all,
+/// modulo 2^32. The number may go down as well as up. A stream without one has
+/// no limit.
+pub const DATA_FLOW_CONTROL: u8 = 0x01;
+
 /// Key schedule constants
 pub const HKDF_SALT: &[u8] = b"aetherlink-v1";
 pub const HKDF_TX_LABEL: &[u8] = b"tx";

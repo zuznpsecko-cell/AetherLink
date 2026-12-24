@@ -43,6 +43,65 @@ fn file_format_skips_comments_blanks_and_normalizes() {
     assert!(!b.is_blocked("example.org"));
 }
 
+/// Real lines of the list `scripts/fetch-blocklist.*` download: a header
+/// comment, then ~103k entries, every one of them prefixed with `+.`.
+const DOWNLOADED_LIST: &str = "# clash rules in text format, require clash permium 1.15.0+\n\
+     +.000webhostapp.com\n\
+     +.google-analytics.com\n\
+     +.mc.yandex.ru\n";
+
+/// The zones of [`DOWNLOADED_LIST`] match, and nothing around them does.
+fn assert_downloaded_list_is_enforced(b: &Blocklist) {
+    assert_eq!(b.len(), 3);
+    assert!(b.is_blocked("google-analytics.com"));
+    assert!(b.is_blocked("www.google-analytics.com"));
+    assert!(b.is_blocked("mc.yandex.ru"));
+    assert!(b.is_blocked("site.000webhostapp.com"));
+    assert!(!b.is_blocked("yandex.ru"));
+    assert!(!b.is_blocked("notgoogle-analytics.com"));
+}
+
+#[test]
+fn clash_plus_prefix_is_a_suffix_rule() {
+    // The prefix used to stay in the stored key ("+.google-analytics.com"),
+    // so a server with the full list blocked nothing beyond the seed.
+    assert_downloaded_list_is_enforced(&Blocklist::parse_list(DOWNLOADED_LIST));
+}
+
+/// The fetch script itself, from download to a file the server loads.
+#[cfg(target_os = "linux")]
+#[test]
+fn fetch_script_writes_a_list_the_server_enforces() {
+    let dir = std::env::temp_dir().join(format!("aetherlink-blocklist-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let upstream = dir.join("category-ads-all.txt");
+    std::fs::write(&upstream, DOWNLOADED_LIST).expect("upstream list");
+    let out = dir.join("blocklist-ads.txt");
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/fetch-blocklist.sh"
+    );
+
+    let run = std::process::Command::new("bash")
+        .arg(script)
+        .arg(&out)
+        .env("BLOCKLIST_URL", format!("file://{}", upstream.display()))
+        .output()
+        .expect("run fetch-blocklist.sh");
+    assert!(
+        run.status.success(),
+        "fetch-blocklist.sh failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let written = std::fs::read_to_string(&out).expect("fetched list");
+    let list = Blocklist::load_file(out.to_str().expect("utf-8 path")).expect("list loads");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Plain suffixes on disk: servers older than the `+.` support read them too.
+    assert!(!written.contains('+'), "{written}");
+    assert_downloaded_list_is_enforced(&list);
+}
+
 #[test]
 fn empty_blocklist_blocks_nothing() {
     let b = Blocklist::default();

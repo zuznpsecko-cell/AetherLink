@@ -405,18 +405,24 @@ fn failed_sends_keep_tables_consistent() {
     pump.receive_mux(&one.header, &one.ciphertext, &mut tun)
         .expect("flow survived failed resend");
     assert_eq!(tun.inner.take_outbound().len(), 1);
-    // When: a mux reply fails its TUN send -> Then: Err, flow survives again.
+    // When: a mux reply fails its TUN send -> Then: it is sent later, and
+    // what follows does not take its place in the stream.
     tun.fail_send = true;
-    let two = peer.seal_data(&KEY, id, b"two", PAD).expect("seal");
-    assert!(pump
-        .receive_mux(&two.header, &two.ciphertext, &mut tun)
-        .is_err());
-    let three = peer.seal_data(&KEY, id, b"three", PAD).expect("seal");
-    pump.receive_mux(&three.header, &three.ciphertext, &mut tun)
-        .expect("flow survived failed inject");
-    let out = tun.inner.take_outbound();
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].tcp().expect("tcp").payload, b"three");
+    for part in [b"two".as_slice(), b"three"] {
+        let sealed = peer.seal_data(&KEY, id, part, PAD).expect("seal");
+        pump.receive_mux(&sealed.header, &sealed.ciphertext, &mut tun)
+            .expect("kept for the next try");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(pump.poll_once(&mut tun).expect("poll").is_empty());
+    let mut received = Vec::new();
+    for packet in tun.inner.take_outbound() {
+        let seg = packet.tcp().expect("tcp");
+        let expected = iss.wrapping_add(1 + 3 + received.len() as u32);
+        assert_eq!(seg.seq, expected, "no hole in the stream");
+        received.extend_from_slice(&seg.payload);
+    }
+    assert_eq!(received, b"twothree");
 }
 
 #[test]

@@ -395,6 +395,50 @@ public sealed class MainViewModelTests : IDisposable
         Assert.Same(only, vm.SelectedEndpoint);
     }
 
+    [Fact]
+    public async Task BrokenConfig_IsNeverOverwritten()
+    {
+        // A slip in a hand-edited file: the last bracket is gone.
+        var broken = TwoEndpoints.Replace("rules: []", "rules: [");
+        var vm = Create(broken);
+        Assert.StartsWith("config load:", vm.LastError);
+        Assert.Empty(vm.Endpoints);
+        var profile = Path.Combine(_dir, "import.aether");
+        File.WriteAllText(profile, ProfileFile.ToJson(new EndpointProfile
+        {
+            Name = "phone",
+            ServerAddr = "phone.example.com:443",
+            Psk = "psk-phone-0123456789",
+        }));
+
+        // Everything that saves: a new profile, an import, Connect and closing.
+        vm.AddEndpointCommand.Execute(null);
+        Fill(vm.SelectedEndpoint!, "home", "home.example.com:443");
+        Assert.StartsWith("config load:", vm.ImportProfileFrom(profile));
+        await vm.ConnectDisconnectCommand.ExecuteAsync(null);
+        Assert.StartsWith("config load:", vm.LastError);
+        vm.Shutdown(TimeSpan.FromSeconds(1));
+
+        // The two profiles and their PSKs are still there for the user to fix.
+        Assert.Equal(broken, File.ReadAllText(_path));
+        Assert.DoesNotContain(_tunnel.Calls, call => call.StartsWith("up:"));
+    }
+
+    [Fact]
+    public void RepairedConfig_CanBeSavedAgain()
+    {
+        var vm = Create("client: [");
+        Assert.StartsWith("config load:", vm.LastError);
+
+        File.WriteAllText(_path, TwoEndpoints);
+        vm.LoadConfig();
+        vm.SelectedEndpoint = vm.Endpoints[1];
+
+        var saved = ConfigService.Load(_path);
+        Assert.Equal(2, saved.Client.Endpoints.Count);
+        Assert.Equal("backup", saved.Client.ActiveEndpoint);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

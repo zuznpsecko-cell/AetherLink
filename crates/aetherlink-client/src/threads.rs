@@ -967,7 +967,11 @@ where
                 }
 
                 if !progressed {
-                    std::thread::sleep(TLS_IDLE_POLL);
+                    if pump.expects_ack(Instant::now()) {
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(TLS_IDLE_POLL);
+                    }
                 }
             };
 

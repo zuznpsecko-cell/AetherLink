@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fetch the category-ads-all blocklist (flat suffix text) for the server.
 # Same source as scripts/fetch-blocklist.ps1; the server reads it via
-# `blocked_domains_file` (one suffix per line, `#` comments, leading dot
-# means suffix). Re-run weekly/monthly to refresh.
+# `blocked_domains_file` (one suffix per line, `#` comments). The upstream
+# writes a suffix as `+.example.com`; the prefix is stripped so that servers
+# which predate its support match the entry too. Re-run weekly/monthly.
 #
 # Usage: bash scripts/fetch-blocklist.sh [out-path]
 # Default out: assets/blocklist-ads.txt (repo-relative when run from root).
@@ -22,7 +23,7 @@ awk '
   /^$/ || /^#/ || /^!/ { next }
   { print tolower($0) }
 ' "$tmp" |
-  sed -e 's/^domain-suffix,//; s/,.*$//' -e 's/^domain,//; s/,.*$//' |
+  sed -e 's/^domain-suffix,//; s/,.*$//' -e 's/^domain,//; s/,.*$//' -e 's/^+\.//' |
   grep -v '^$' |
   sort -u >"$tmp.clean"
 mv "$tmp.clean" "$OUT"

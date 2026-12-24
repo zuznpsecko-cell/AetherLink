@@ -3,8 +3,8 @@
 Fetch the category-ads-all blocklist (flat suffix text) for the server.
 
 Downloads the curated ads/tracker list, keeps comment/blank lines out,
-writes one suffix per line (leading dot = suffix, same file the server
-reads via `blocked_domains_file`). Re-run weekly/monthly to refresh.
+writes one suffix per line (the file the server reads via
+`blocked_domains_file`). Re-run weekly/monthly to refresh.
 
 Upstream: https://raw.githubusercontent.com/Chocolate4U/Iran-clash-rules/release/category-ads-all.txt
 (v2fly/domain-list-community `category-ads-all`, neutral global source:
@@ -34,6 +34,10 @@ $clean = $lines | ForEach-Object {
     if ($l.StartsWith('domain-suffix,')) { $l.Substring(14).Split(',')[0].Trim() }
     elseif ($l.StartsWith('domain,')) { $l.Substring(7).Split(',')[0].Trim() }
     else { $l }
+} | ForEach-Object {
+    # The upstream writes a suffix as `+.example.com`. Strip the prefix so that
+    # servers which predate its support match the entry too.
+    if ($_.StartsWith('+.')) { $_.Substring(2) } else { $_ }
 } | Where-Object { $_ -ne '' } | Sort-Object -Unique
 Set-Content -Path $dest -Value $clean -Encoding utf8NoBOM
 $n = ($clean | Measure-Object).Count

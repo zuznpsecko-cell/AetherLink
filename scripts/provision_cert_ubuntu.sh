@@ -15,6 +15,7 @@ DOMAIN="${1:-${DOMAIN:-selmedia.ru}}"
 LINEAGE="$DOMAIN-wildcard"
 CRED="/etc/letsencrypt/cloudflare.ini"
 EMAIL="${EMAIL:-}"
+HOOK="$(dirname "${BASH_SOURCE[0]}")/../deploy/linux/certbot-deploy-hook.sh"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Re-run with sudo: certbot writes to /etc/letsencrypt." >&2
@@ -54,4 +55,11 @@ echo "Point the server at them:"
 echo "  TLS_CERT=/etc/letsencrypt/live/$LINEAGE/fullchain.pem \\"
 echo "  TLS_KEY=/etc/letsencrypt/live/$LINEAGE/privkey.pem \\"
 echo "  ./scripts/run_server_ubuntu.sh"
-echo "NOTE: after each auto-renewal (certbot timer), restart the server process."
+if [ -f "$HOOK" ]; then
+  # Installed on every run, also when the certificate is still fresh.
+  install -D -m 0755 "$HOOK" /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
+  echo "NOTE: the certbot timer renews the certificate and restarts the aetherlink-server"
+  echo "      service. Restart a server you started by hand after each renewal yourself."
+else
+  echo "NOTE: after each auto-renewal (certbot timer), restart the server process."
+fi

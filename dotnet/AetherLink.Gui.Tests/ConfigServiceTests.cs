@@ -281,4 +281,69 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Equal("coffee123", reloaded.Hotspot.Password);
         Assert.Equal("wlp2s0", reloaded.Hotspot.Iface);
     }
+
+    [Theory]
+    [InlineData("client:\n  endpoints: [")]
+    [InlineData("just some text\n")]
+    [InlineData("- home\n- backup\n")]
+    public void Load_DamagedFile_ThrowsInsteadOfLookingEmpty(string text)
+    {
+        var path = Write(text);
+
+        Assert.ThrowsAny<Exception>(() => ConfigService.Load(path));
+    }
+
+    [Fact]
+    public void Load_FileOfNuls_Throws()
+    {
+        // What a power cut in the middle of a write can leave behind.
+        var path = Write(new string('\0', 64));
+
+        Assert.ThrowsAny<Exception>(() => ConfigService.Load(path));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\r\n")]
+    [InlineData("# nothing here yet\n")]
+    public void Load_BlankFile_IsAnEmptyConfig(string text)
+    {
+        var path = Write(text);
+
+        Assert.Empty(ConfigService.Load(path).Client.Endpoints);
+    }
+
+    [Fact]
+    public void Save_ThatCannotFinish_KeepsTheOldFile()
+    {
+        var path = Write("client:\n  server_addr: home.example.com:443\n");
+        var before = File.ReadAllText(path);
+        // The new text has nowhere to go: a directory took its place.
+        Directory.CreateDirectory(path + ".tmp");
+
+        Assert.ThrowsAny<Exception>(() => ConfigService.Save(path, new GuiClientConfig()));
+
+        Assert.Equal(before, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Save_ReplacesTheFile_AndLeavesNoTempBehind(bool openElsewhere)
+    {
+        var path = Write("client: {}\n");
+        var cfg = new GuiClientConfig();
+        cfg.Client.Endpoints.Add(Endpoint("home", "home.example.com:443"));
+
+        // An editor that keeps the file open must not turn saving into an error.
+        using (openElsewhere
+                   ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+                   : null)
+        {
+            ConfigService.Save(path, cfg);
+        }
+
+        Assert.Single(ConfigService.Load(path).Client.Endpoints);
+        Assert.Equal(new[] { path }, Directory.GetFiles(_dir));
+    }
 }

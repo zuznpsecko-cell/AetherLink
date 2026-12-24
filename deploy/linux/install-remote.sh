@@ -130,6 +130,11 @@ issue_letsencrypt() {
     --cert-name "$1-wildcard" --keep-until-expiring \
     --non-interactive --agree-tos --register-unsafely-without-email \
     -d "$1" -d "*.$1"
+  # Restart the server after each renewal. A directory hook, not certbot's
+  # --deploy-hook: certbot saves that flag only when it issues a certificate,
+  # so re-running this script while the current one is fresh would skip it.
+  install -D -m 0755 "$WORK/deploy/linux/certbot-deploy-hook.sh" \
+    /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
 }
 
 CERT_PEM=""
@@ -143,7 +148,7 @@ if [ -n "$CF_TOKEN" ]; then
   issue_letsencrypt "$DOMAIN"
   CERT_PEM="/etc/letsencrypt/live/$DOMAIN-wildcard/fullchain.pem"
   KEY_PEM="/etc/letsencrypt/live/$DOMAIN-wildcard/privkey.pem"
-  CERT_NOTE="public-trust Let's Encrypt wildcard (auto-renewed by certbot timer; restart service after renewal)"
+  CERT_NOTE="public-trust Let's Encrypt wildcard (the certbot timer renews it and restarts the service)"
 else
   CN="${DOMAIN:-aetherlink.local}"
   install -d -m 0700 "$PREFIX/certs"

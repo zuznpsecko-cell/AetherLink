@@ -512,14 +512,29 @@ if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'IPv6 rule is
 }
 
 /// Remove only the rule owned by AetherLink, including after a failed setup.
+///
+/// A missing rule counts as removed. The lifecycle journals the block before
+/// it creates the rule, so a connect refused by [`ipv6_block_args`] (Windows
+/// Firewall is off) rolls back a rule that never existed; failing here kept
+/// the crash journal and wedged every later connect on "stale state".
 #[must_use]
 pub fn ipv6_unblock_args() -> Vec<String> {
     let script = r#"$ErrorActionPreference = 'Stop';
 # Fail loudly when the firewall service is unreachable, so `down` never drops
 # the journal with an Ipv6Block that was not actually removed.
 Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Out-Null;
-$rule = Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction Stop;
-if ($rule) { $rule | Remove-NetFirewallRule -ErrorAction Stop }"#;
+try {
+  Get-NetFirewallRule -Name 'AetherLink-Block-IPv6' -PolicyStore PersistentStore -ErrorAction Stop | Remove-NetFirewallRule -ErrorAction Stop
+} catch {
+  # No such rule is the state we want; any other failure is real. The
+  # not-found arrives as CmdletizationQuery_NotFound with the category
+  # ObjectNotFound; accept either spelling across Windows versions.
+  $id = $_.FullyQualifiedErrorId
+  if ($id -notlike 'CmdletizationQuery_NotFound*' -and $_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+}
+# A caught error leaves $? false, and -Command exits 1 on it even though
+# nothing went wrong (it kept the journal on a real machine): say success.
+exit 0;"#;
     vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),

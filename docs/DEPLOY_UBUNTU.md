@@ -145,14 +145,21 @@ echo | openssl s_client -connect vpn.example.com:443 -servername vpn.example.com
 
 ## 6. Продление серта без дауна
 
+Штатный таймер certbot продлит серт сам, а хук
+`/etc/letsencrypt/renewal-hooks/deploy/aetherlink-server` перезапустит сервер:
+файлы серта он читает один раз, при старте, и без перезапуска отдавал бы старый
+из памяти до истечения срока. Хук ставят `install-remote.sh`,
+`provision_cert_ubuntu.sh` и оба скрипта обновления (§9). Вручную, если серт
+выпущен иначе:
+
 ```bash
-sudo certbot reconfigure --cert-name vpn.example.com-wildcard \
-  --deploy-hook "systemctl restart aetherlink-server"
-sudo certbot renew --dry-run   # проверка цепочки
+sudo install -D -m 0755 deploy/linux/certbot-deploy-hook.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
+sudo certbot renew --dry-run   # проверка цепочки (хуки при этом не запускаются)
 ```
 
-Штатный таймер certbot продлит серт сам; хук перезапустит сервер, чтобы он
-подхватил файлы (иначе продолжит отдавать старый из памяти).
+Перезапуск один раз обрывает открытые туннели. Клиенты на Windows и Linux
+переподключаются сами, на Android нужно подключиться заново.
 
 ## 7. Клиент (для проверки)
 
@@ -175,7 +182,7 @@ psk: "<тот же PSK, что на сервере>"
 | handshake висит | 443 закрыт фаерволом / DNS ведёт не туда (`dig +short vpn.example.com`) |
 | клиент получает static вместо туннеля | PSK не совпал; `outer_sni` ≠ имени в серте |
 | `cert.pem/key.pem not found` | забыты `TLS_CERT`/`TLS_KEY` при smoke-запуске |
-| renewal не подхватывается | нет deploy-hook → `systemctl restart aetherlink-server` |
+| после продления отдаётся старый серт | нет хука certbot (§6) → поставить хук и `systemctl restart aetherlink-server` |
 | `bad key pem` / `no private key found` / `bad cert/key` | ключ не PEM, пустой или не от этого серта; поддерживаются PKCS#8, PKCS#1, SEC1 |
 | в журнале `AetherLink server stopped: …`, сервис перезапускается | умер listener; причина в той же строке, systemd поднимает сервис сам |
 | в журнале `accept: … backing off` | нехватка дескрипторов/памяти (`EMFILE`, `ENOMEM`); сервер ждёт и продолжает, поднимите `LimitNOFILE` или снизьте `max_connections` |
