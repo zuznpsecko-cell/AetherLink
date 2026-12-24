@@ -185,8 +185,12 @@ pub fn accept_tls(sock: TcpStream, cfg: &Arc<ServerConfig>) -> Result<ServerTlsS
 
 /// Accept with an explicit handshake deadline (tests shrink it).
 ///
-/// The timeout applies only to the handshake: the caller re-arms the socket
-/// for its own read/write pattern afterwards (`accept.rs` sets a 5 ms poll).
+/// The deadline is OVERALL: `complete_io` is re-driven with the socket
+/// re-armed to whatever time remains before each attempt, so a peer that
+/// trickles one byte per read — keeping every per-read timeout satisfied —
+/// still hits the wall. The timeout applies only to the handshake: the
+/// caller re-arms the socket for its own read/write pattern afterwards
+/// (`accept.rs` sets a 5 ms poll).
 pub fn accept_tls_with_timeout(
     sock: TcpStream,
     cfg: &Arc<ServerConfig>,
@@ -195,15 +199,55 @@ pub fn accept_tls_with_timeout(
     let mut conn =
         ServerConnection::new(Arc::clone(cfg)).map_err(|e| CoreError::TlsError(e.to_string()))?;
     conn.set_buffer_limit(Some(256 * 1024));
-    let _ = sock.set_read_timeout(Some(handshake_timeout));
-    let _ = sock.set_write_timeout(Some(handshake_timeout));
+    let deadline = std::time::Instant::now() + handshake_timeout;
     let mut stream = StreamOwned::new(conn, sock);
-    let outcome = stream.conn.complete_io(&mut stream.sock);
+    let handshake = loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break Err(CoreError::TlsError(format!(
+                "server handshake: overall deadline {handshake_timeout:?} exceeded"
+            )));
+        }
+        // Short poll slice: a per-syscall timeout of the whole remaining
+        // budget would never fire while the peer keeps trickling bytes
+        // faster than it. The loop re-arms and checks the deadline itself.
+        let poll = remaining.min(std::time::Duration::from_millis(100));
+        let _ = stream.get_ref().set_read_timeout(Some(poll));
+        let _ = stream.get_ref().set_write_timeout(Some(poll));
+        match stream.conn.complete_io(&mut stream.sock) {
+            // rustls returns Ok as soon as it made progress and the socket
+            // blocked — only a finished handshake ends the drive.
+            Ok(_) => {
+                if stream.conn.is_handshaking() {
+                    continue;
+                }
+                break Ok(());
+            }
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    break Err(CoreError::TlsError(format!(
+                        "server handshake: overall deadline {handshake_timeout:?} exceeded"
+                    )));
+                }
+                let transient = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                );
+                if !transient {
+                    break Err(CoreError::TlsError(format!("server handshake: {e}")));
+                }
+                // Partial records already sit in rustls' buffers: resume
+                // with the remaining time budget.
+            }
+        }
+    };
     // Reset before handing the socket over: a leftover handshake timeout
     // would shorten (or resurrect) later reads in the tunnel loop.
     let _ = stream.get_ref().set_read_timeout(None);
     let _ = stream.get_ref().set_write_timeout(None);
-    outcome.map_err(|e| CoreError::TlsError(format!("server handshake: {e}")))?;
+    handshake?;
     Ok(stream)
 }
 

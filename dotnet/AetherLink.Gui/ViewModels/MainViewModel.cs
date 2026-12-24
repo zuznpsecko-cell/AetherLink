@@ -535,6 +535,7 @@ public partial class MainViewModel : ViewModelBase
                 ServerAddr = data.ServerAddr,
                 OuterSni = data.OuterSni,
                 Psk = data.Psk,
+                CaPem = data.CaPem ?? "",
             });
             SelectedEndpoint = imported;
             SaveConfig();

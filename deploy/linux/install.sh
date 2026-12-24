@@ -56,6 +56,21 @@ sysctl -p /etc/sysctl.d/99-aetherlink.conf >/dev/null 2>&1 || true
 install -m 0644 "$ROOT/deploy/linux/aetherlink-server.service" /etc/systemd/system/
 systemctl daemon-reload || true
 
+# Service account for the unit (never root): created before anything can
+# start the service, and the install root is handed to the group so the
+# 0600 server.yaml stays readable by the service user (root keeps write).
+if ! id -u aetherlink >/dev/null 2>&1; then
+  useradd --system --home /nonexistent --shell /usr/sbin/nologin aetherlink
+fi
+chgrp -R aetherlink "$PREFIX"
+chmod -R g+rX "$PREFIX"
+# Certificates the config may point at (LE lineage is root-only until now;
+# the renew hook re-applies the group after every certbot run).
+if [ -d /etc/letsencrypt ]; then
+  chgrp -R aetherlink /etc/letsencrypt || true
+  chmod -R g+rX /etc/letsencrypt || true
+fi
+
 # systemd-resolved / resolv.conf safety: snapshot current DNS before first up,
 # so force_cleanup can restore it even after a crash or reboot.
 if [ ! -f "$STATE_DIR/dns.snapshot" ]; then

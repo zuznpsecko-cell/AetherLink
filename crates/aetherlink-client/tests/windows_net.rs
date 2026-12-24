@@ -7,9 +7,10 @@
 use std::net::Ipv4Addr;
 
 use aetherlink_client::platform::windows::{
-    dns_add_args, dns_dhcp_args, dns_set_args, iface_admin_args, iface_metric_args, iface_name_in,
-    parse_ipconfig, parse_route_print, prefix_to_mask, route_add_args, route_add_if_args,
-    route_delete_args, route_delete_if_args, tun_addr_args, TUN_IFACE_METRIC,
+    dns_add_args, dns_dhcp_args, dns_restore_args, dns_set_args, iface_admin_args, iface_metric_args,
+    iface_name_in, parse_dns_via_dhcp, parse_ipconfig, parse_route_print, prefix_to_mask,
+    route_add_args, route_add_if_args, route_delete_args, route_delete_if_args, tun_addr_args,
+    TUN_IFACE_METRIC,
 };
 
 const ROUTE_PRINT: &str = "\
@@ -204,6 +205,66 @@ fn dns_add_arg_builder() {
             "validate=no".to_string(),
         ],
     );
+}
+
+// netsh `interface ip show dnsservers` for one adapter. The source (DHCP vs
+// static) decides what restore writes back: overwriting a DHCP-configured
+// resolver with the captured list pins DNS until the next reboot, which is
+// exactly what a laptop docking at a new network hits.
+const NETSH_DHCP_EN: &str = "\
+Configuration for interface \"Ethernet\"\r\n\
+    DNS servers configured through DHCP:  192.168.31.1\r\n\
+    Register with which suffix:           Primary only\r\n\
+";
+
+const NETSH_STATIC_EN: &str = "\
+Configuration for interface \"Ethernet\"\r\n\
+    Statically Configured DNS servers:    8.8.8.8\r\n\
+                                        1.1.1.1\r\n\
+    Register with which suffix:           None\r\n\
+";
+
+const NETSH_DHCP_RU: &str = "\
+Конфигурация для интерфейса \"Ethernet\"\r\n\
+    DNS-серверы, настроенные через DHCP:  192.168.31.1\r\n\
+";
+
+const NETSH_STATIC_RU: &str = "\
+Конфигурация для интерфейса \"Ethernet\"\r\n\
+    Статически настроенные DNS-серверы:   8.8.8.8\r\n\
+";
+
+#[test]
+fn dns_source_parse_distinguishes_dhcp_from_static() {
+    // Given: netsh output in both languages the server ships with
+    // When/Then: the DHCP marker wins; addresses without it mean static.
+    assert!(parse_dns_via_dhcp(NETSH_DHCP_EN), "EN DHCP");
+    assert!(parse_dns_via_dhcp(NETSH_DHCP_RU), "RU DHCP");
+    assert!(!parse_dns_via_dhcp(NETSH_STATIC_EN), "EN static");
+    assert!(!parse_dns_via_dhcp(NETSH_STATIC_RU), "RU static");
+    // Nothing configured (or an empty probe): restoring DHCP is the
+    // harmless direction — there is no captured list to pin.
+    assert!(parse_dns_via_dhcp("No DNS servers configured."));
+    assert!(parse_dns_via_dhcp(""));
+}
+
+#[test]
+fn dns_restore_args_pick_the_recorded_source() {
+    // Given: an interface whose DNS came from DHCP
+    let dhcp = dns_restore_args("Ethernet", &["8.8.8.8".to_string()], true);
+    // Then: a single reset-to-DHCP call, no static overwrite.
+    assert_eq!(dhcp, vec![dns_dhcp_args("Ethernet")]);
+
+    // Given: a statically configured list
+    let statics = dns_restore_args(
+        "Ethernet",
+        &["8.8.8.8".to_string(), "1.1.1.1".to_string()],
+        false,
+    );
+    // Then: set the first, add the rest (the pre-existing static path).
+    assert_eq!(statics.len(), 2);
+    assert_eq!(statics[0], dns_set_args("Ethernet", "8.8.8.8"));
+    assert_eq!(statics[1], dns_add_args("Ethernet", "1.1.1.1", 2));
 }
 
 #[test]

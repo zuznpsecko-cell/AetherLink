@@ -37,6 +37,45 @@ public sealed class ConfigServiceTests : IDisposable
         string name, string addr, string sni = "", string psk = "psk-0123456789abcdef")
         => new() { Name = name, ServerAddr = addr, OuterSni = sni, Psk = psk };
 
+    private const string Pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+
+    [Fact]
+    public void Save_WritesTheActiveCaIntoTlsAndLoadReadsItBack()
+    {
+        var path = Path.Combine(_dir, "client.yaml");
+        var cfg = new Models.GuiClientConfig();
+        var home = Endpoint("home", "home.example.com:443");
+        home.CaPem = Pem;
+        cfg.Client.Endpoints.Add(home);
+        cfg.Client.ActiveEndpoint = "home";
+
+        ConfigService.Save(path, cfg);
+        var text = File.ReadAllText(path);
+        Assert.Contains("ca_pem", text, StringComparison.Ordinal);
+
+        var loaded = ConfigService.Load(path);
+        Assert.Equal(Pem, loaded.Client.Endpoints[0].CaPem);
+    }
+
+    [Fact]
+    public void Load_PutsTlsCaPemOnTheActiveEndpoint()
+    {
+        var path = Write("""
+            client:
+              active_endpoint: home
+              endpoints:
+                - name: home
+                  server_addr: home.example.com:443
+                  psk: psk-home-0123456789
+              tls:
+                ca_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+            """);
+
+        var cfg = ConfigService.Load(path);
+
+        Assert.Equal(Pem, cfg.Client.Endpoints[0].CaPem);
+    }
+
     [Fact]
     public void Load_ReadsEndpointsAndActive()
     {

@@ -52,6 +52,20 @@ public sealed class ProfileFileTests : IDisposable
     }
 
     [Fact]
+    public void RoundTrip_KeepsTheCaWhenPresent()
+    {
+        var source = Endpoint();
+        source.CaPem = Pem;
+
+        var json = ProfileFile.ToJson(source);
+        var parsed = ProfileFile.Parse(json);
+
+        // The CA travels with the profile: dropping it on export would leave
+        // the importer unable to reach a self-signed server.
+        Assert.Equal(Pem, parsed.CaPem);
+    }
+
+    [Fact]
     public void Json_IsTheVersionedEnvelope()
     {
         using var doc = JsonDocument.Parse(ProfileFile.ToJson(Endpoint()));

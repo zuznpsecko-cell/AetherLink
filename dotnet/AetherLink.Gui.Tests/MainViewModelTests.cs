@@ -289,6 +289,29 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
+    public void ImportProfileFile_KeepsTheCaOnTheImportedProfile()
+    {
+        var vm = Create(TwoEndpoints);
+        var file = Path.Combine(_dir, "with-ca.aether");
+        const string pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+        File.WriteAllText(file, ProfileFile.ToJson(new EndpointProfile
+        {
+            Name = "phone",
+            ServerAddr = "phone.example.com:443",
+            Psk = "psk-phone-0123456789",
+            CaPem = pem,
+        }));
+
+        var error = vm.ImportProfileFrom(file);
+
+        Assert.Null(error);
+        Assert.Equal(pem, vm.SelectedEndpoint!.CaPem);
+        var saved = ConfigService.Load(_path);
+        Assert.Contains(saved.Client.Endpoints,
+            e => e.Name == "phone" && e.CaPem == pem);
+    }
+
+    [Fact]
     public void ImportProfileFile_RejectsMalformedFile()
     {
         var vm = Create(TwoEndpoints);

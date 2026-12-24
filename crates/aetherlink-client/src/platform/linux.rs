@@ -144,6 +144,9 @@ pub fn snapshot(platform: &mut RealPlatform) -> Result<Snapshot> {
     let snapshot = Snapshot {
         routes,
         dns_servers: dns,
+        // resolv.conf nameservers are restored as a list; there is no
+        // DHCP-source distinction on Linux.
+        dns_via_dhcp: false,
     };
     platform.up_gateway = previous_gateway(&snapshot);
     Ok(snapshot)

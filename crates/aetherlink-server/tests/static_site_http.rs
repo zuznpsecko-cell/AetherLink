@@ -125,6 +125,7 @@ fn serve_in_background(served: usize) -> (u16, std::thread::JoinHandle<Vec<Path>
                 PSK,
                 &aetherlink_crypto::auth::NonceCache::new(),
                 &mut consumed,
+                std::time::Instant::now() + aetherlink_core::tls::DEFAULT_HANDSHAKE_TIMEOUT,
             );
             if consumed.is_empty() {
                 paths.push(Path::Closed);

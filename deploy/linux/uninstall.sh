@@ -16,5 +16,10 @@ rm -f /etc/systemd/system/aetherlink-server.service
 rm -f /etc/letsencrypt/renewal-hooks/deploy/aetherlink-server
 systemctl daemon-reload 2>/dev/null || true
 rm -rf "$PREFIX" "$STATE_DIR" "$CACHE_DIR"
+# Remove the service account the installer created (only if it still has
+# no processes; a busy account must not fail the uninstall).
+if id -u aetherlink >/dev/null 2>&1; then
+  userdel aetherlink 2>/dev/null || true
+fi
 
 echo "AetherLink uninstalled (service, binaries, configs, state and build cache removed)."

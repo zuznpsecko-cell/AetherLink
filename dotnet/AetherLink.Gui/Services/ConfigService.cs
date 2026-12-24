@@ -60,6 +60,10 @@ internal static class ConfigService
         }
 
         var root = AsMap(parsed);
+        // client.tls.ca_pem: the core's trust anchor for the active profile,
+        // applied below once the active endpoint is resolved. Endpoint rows
+        // may carry their own ca_pem, which wins over this key.
+        var tlsCa = "";
         if (root.TryGetValue("client", out var c))
         {
             var m = AsMap(c);
@@ -79,6 +83,12 @@ internal static class ConfigService
                 cfg.Client.WintunDllPath = Str(v);
             }
 
+            if (m.TryGetValue("tls", out var tlsNode))
+            {
+                var tm = AsMap(tlsNode);
+                if (tm.TryGetValue("ca_pem", out var cav)) tlsCa = Str(cav).Trim();
+            }
+
             if (m.TryGetValue("endpoints", out var eps) && eps is IEnumerable<object> rows)
             {
                 foreach (var row in rows)
@@ -93,6 +103,7 @@ internal static class ConfigService
                     if (em.TryGetValue("server_addr", out nv)) endpoint.ServerAddr = Str(nv);
                     if (em.TryGetValue("outer_sni", out nv)) endpoint.OuterSni = Str(nv);
                     if (em.TryGetValue("psk", out nv)) endpoint.Psk = Str(nv);
+                    if (em.TryGetValue("ca_pem", out nv)) endpoint.CaPem = Str(nv);
                     if (endpoint.Name.Length == 0
                         && endpoint.ServerAddr.Length == 0
                         && endpoint.OuterSni.Length == 0
@@ -138,6 +149,10 @@ internal static class ConfigService
             cfg.Client.ServerAddr = active.ServerAddr;
             cfg.Client.OuterSni = EndpointRules.EffectiveSni(active);
             cfg.Client.Psk = active.Psk;
+            if (active.CaPem.Length == 0 && tlsCa.Length > 0)
+            {
+                active.CaPem = tlsCa;
+            }
         }
 
         if (root.TryGetValue("full_tunnel", out var f))
@@ -217,13 +232,19 @@ internal static class ConfigService
         var endpointRows = new List<object>();
         foreach (var endpoint in cfg.Client.Endpoints)
         {
-            endpointRows.Add(new Dictionary<string, object>
+            var row = new Dictionary<string, object>
             {
                 ["name"] = endpoint.Name,
                 ["server_addr"] = endpoint.ServerAddr,
                 ["outer_sni"] = endpoint.OuterSni,
                 ["psk"] = endpoint.Psk,
-            });
+            };
+            if (!string.IsNullOrWhiteSpace(endpoint.CaPem))
+            {
+                // Per-profile CA: kept next to the profile it belongs to.
+                row["ca_pem"] = endpoint.CaPem;
+            }
+            endpointRows.Add(row);
         }
 
         var active = cfg.Client.Endpoints.FirstOrDefault(
@@ -233,20 +254,31 @@ internal static class ConfigService
                              StringComparison.OrdinalIgnoreCase))
                      ?? cfg.Client.Endpoints.FirstOrDefault();
 
+        var clientSection = new Dictionary<string, object>
+        {
+            ["active_endpoint"] = active?.Name ?? "",
+            ["endpoints"] = endpointRows,
+            // Legacy mirror: core and CLI read these three keys only.
+            ["server_addr"] = active?.ServerAddr ?? "",
+            ["outer_sni"] = active is null ? "" : EndpointRules.EffectiveSni(active),
+            ["psk"] = active?.Psk ?? "",
+            ["pad_multiple"] = cfg.Client.PadMultiple,
+            ["keepalive_s"] = cfg.Client.KeepaliveS,
+            ["wintun_dll_path"] = cfg.Client.WintunDllPath,
+        };
+        // What the core actually reads: client.tls.ca_pem for the active
+        // profile (hand-written files may carry only this key).
+        if (active is not null && !string.IsNullOrWhiteSpace(active.CaPem))
+        {
+            clientSection["tls"] = new Dictionary<string, object>
+            {
+                ["ca_pem"] = active.CaPem,
+            };
+        }
+
         var root = new Dictionary<string, object>
         {
-            ["client"] = new Dictionary<string, object>
-            {
-                ["active_endpoint"] = active?.Name ?? "",
-                ["endpoints"] = endpointRows,
-                // Legacy mirror: core and CLI read these three keys only.
-                ["server_addr"] = active?.ServerAddr ?? "",
-                ["outer_sni"] = active is null ? "" : EndpointRules.EffectiveSni(active),
-                ["psk"] = active?.Psk ?? "",
-                ["pad_multiple"] = cfg.Client.PadMultiple,
-                ["keepalive_s"] = cfg.Client.KeepaliveS,
-                ["wintun_dll_path"] = cfg.Client.WintunDllPath,
-            },
+            ["client"] = clientSection,
             ["full_tunnel"] = new Dictionary<string, object>
             {
                 ["enabled"] = cfg.FullTunnel.Enabled,

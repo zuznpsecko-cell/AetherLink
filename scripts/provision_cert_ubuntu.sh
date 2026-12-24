@@ -49,6 +49,13 @@ fi
 echo "==> Issuing/renewing wildcard for $DOMAIN ..."
 certbot "${ARGS[@]}"
 
+# certbot leaves live/archive root-only; the service runs as `aetherlink`
+# and must read the fresh files (the renew hook re-applies this later).
+if getent group aetherlink >/dev/null 2>&1; then
+  chgrp -R aetherlink /etc/letsencrypt || true
+  chmod -R g+rX /etc/letsencrypt || true
+fi
+
 echo "Cert:  /etc/letsencrypt/live/$LINEAGE/fullchain.pem"
 echo "Key:   /etc/letsencrypt/live/$LINEAGE/privkey.pem"
 echo "Point the server at them:"
