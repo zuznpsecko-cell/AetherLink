@@ -42,7 +42,7 @@ fn run_openssl(dir: &Path, args: &[String]) {
 /// `openssl pkey -outform DER` emits PKCS#1 on OpenSSL 3, so the key goes
 /// through `pkcs8 -topk8` to keep the promised encoding).
 fn generate(dir: &Path, cn: &str, extra: &[&str]) -> (Vec<u8>, Vec<u8>) {
-    let mut args: Vec<String> = vec![
+    let mut args: Vec<String> = [
         "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "key.pem", "-out", "cert.pem",
         "-days", "825", "-subj",
     ]
