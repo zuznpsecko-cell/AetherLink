@@ -385,4 +385,37 @@ public sealed class ConfigServiceTests : IDisposable
         Assert.Single(ConfigService.Load(path).Client.Endpoints);
         Assert.Equal(new[] { path }, Directory.GetFiles(_dir));
     }
+
+    [Fact]
+    public void Save_DropsUnsupportedFullTunnelFlags_LoadIgnoresThem()
+    {
+        // `enabled=false` / `kill_switch=true` / `restore_on_exit=false` are
+        // refused by the core (unimplemented in v1.5); the GUI must neither
+        // offer them nor round-trip them, or Up() fails on its own file.
+        var path = Write("""
+            client:
+              server_addr: home.example.com:443
+              psk: psk-home-0123456789
+            full_tunnel:
+              enabled: false
+              mtu: 1300
+              kill_switch: true
+              restore_on_exit: false
+            """);
+
+        var cfg = ConfigService.Load(path);
+        ConfigService.Save(path, cfg);
+        var text = File.ReadAllText(path);
+
+        var start = text.IndexOf("full_tunnel:", StringComparison.Ordinal);
+        Assert.True(start >= 0, "full_tunnel section is missing after save");
+        var end = text.IndexOf("routing:", start, StringComparison.Ordinal);
+        Assert.True(end > start, "routing section not found after full_tunnel");
+        var section = text[start..end];
+        Assert.Contains("mtu: 1300", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("enabled", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("kill_switch", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("restore_on_exit", section, StringComparison.Ordinal);
+        Assert.Equal(1300, ConfigService.Load(path).FullTunnel.Mtu);
+    }
 }

@@ -38,8 +38,9 @@ sudo ./scripts/run_gui_ubuntu.sh   # build + stage to dist/ubuntu-gui, then run 
 ```
 
 The Server tab keeps named endpoint profiles (name, address, SNI, PSK) with
-Add / Duplicate / Delete. Full tunnel, MTU, DNS mode and routing rules are
-shared. Selecting another profile while connected reconnects (`Down → Up`);
+Add / Duplicate / Delete. MTU, DNS mode and routing rules are shared; the tunnel is always
+full-tunnel in v1.5 (no GUI toggle — the core rejects
+`full_tunnel.enabled=false`). Selecting another profile while connected reconnects (`Down → Up`);
 there is no automatic failover.
 
 Config: `client.local.yaml` next to the exe (edited in the Server tab,
@@ -204,3 +205,9 @@ duplicate titles, no tunnel markers).
 | `docs/ANDROID.md` | Android: build, current limitations, TDD log |
 | `docs/LIVE_W4.md` | Live Windows runbook (W4) and its results |
 | `PLAN_*.md` | Plans (status banner at the top of each); `PLAN_TDD.md` is historical |
+
+## License
+
+Dual-licensed under the MIT License or the Apache License, Version 2.0 —
+see `LICENSE-MIT` and `LICENSE-APACHE` (matching the `license` field in
+`Cargo.toml`).

@@ -1,14 +1,16 @@
 # Windows GUI: endpoint profiles
 
-Статус: **Phase 1–3 закрыты** (код, тесты, гейты); `dotnet test` GUI (108 тестов)
+Статус: **Phase 1–3 закрыты** (код, тесты, гейты); `dotnet test` GUI (128 тестов)
 и `check_gui_endpoints.ps1` блокируют PR в CI (DEC-023). Phase 4 — ручная приёмка
 на живых серверах (требует admin и реальные PSK) — **не выполнена**. План и матрица приёмки:
 [`PLAN_ENDPOINTS_WINDOWS.md`](../PLAN_ENDPOINTS_WINDOWS.md).
 
 GUI умеет несколько профилей подключения (эндпоинтов): добавление,
 редактирование, дублирование, удаление и выбор активного. Профиль — это
-`name`, `server_addr`, `outer_sni`, `psk`. Full tunnel, MTU, DNS mode и
-routing rules общие для всех профилей.
+`name`, `server_addr`, `outer_sni`, `psk`. MTU, DNS mode и routing rules общие для всех профилей; туннель всегда
+full-tunnel (ядро v1.5), отдельного переключателя в GUI нет: ядро
+отвергает `full_tunnel.enabled=false`, а `kill_switch`/`restore_on_exit`
+не реализованы, поэтому GUI эти ключи при сохранении не пишет.
 
 ## IPv6 и ограничения маршрутизации
 
@@ -255,7 +257,7 @@ routing: { ... }       # общее для всех профилей
 
 Формат: `шаг | команда | RED | GREEN | коммиты`. Тесты — xUnit,
 `dotnet/AetherLink.Gui.Tests`, TFM `net10.0-windows`, `InternalsVisibleTo`
-из GUI. Итог: **49/49** в Debug и Release.
+из GUI. Итог: **128/128** в Debug и Release.
 
 ```
 E0-R1 smoke | dotnet test (EndpointBookTests) | RED: EmptyBook_RequiresAtLeastOneEndpoint — NotImplementedException; каркас тестов, модели и seam ITunnelController собраны | GREEN: pending | red: 7a37156
@@ -276,7 +278,8 @@ E3 UI+gates | dotnet build -c Release; dotnet test -c Release; check_gui_endpoin
 
 Замечания по прогону:
 
-- `dotnet test` в Debug: 49/49 (150 ms), в Release: 49/49 (403 ms).
+- `dotnet test` в Debug и Release: весь набор зелёный (на момент E3 —
+  49/49; актуальное число тестов — в `docs/STATUS.md`).
 - `cargo test -p aetherlink-client --test config_schema`: 3/3 passed.
 - Полные `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace`
   на момент этой итерации имели известные pre-existing падения; позже эти

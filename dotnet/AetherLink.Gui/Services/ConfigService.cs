@@ -158,22 +158,14 @@ internal static class ConfigService
         if (root.TryGetValue("full_tunnel", out var f))
         {
             var m = AsMap(f);
-            if (m.TryGetValue("enabled", out var v) && bool.TryParse(Str(v), out var en))
-            {
-                cfg.FullTunnel.Enabled = en;
-            }
-            if (m.TryGetValue("dns_mode", out v)) cfg.FullTunnel.DnsMode = Str(v);
+            // Legacy `enabled`/`kill_switch`/`restore_on_exit` keys are
+            // ignored here and dropped on save: the core implements none of
+            // them and refuses non-default values, so re-emitting them
+            // would make Up() fail on the GUI's own file.
+            if (m.TryGetValue("dns_mode", out var v)) cfg.FullTunnel.DnsMode = Str(v);
             if (m.TryGetValue("mtu", out v) && int.TryParse(Str(v), out var mtu))
             {
                 cfg.FullTunnel.Mtu = mtu;
-            }
-            if (m.TryGetValue("kill_switch", out v) && bool.TryParse(Str(v), out var ks))
-            {
-                cfg.FullTunnel.KillSwitch = ks;
-            }
-            if (m.TryGetValue("restore_on_exit", out v) && bool.TryParse(Str(v), out var ro))
-            {
-                cfg.FullTunnel.RestoreOnExit = ro;
             }
             if (m.TryGetValue("include_private_lan_direct", out v) && bool.TryParse(Str(v), out var lan))
             {
@@ -279,13 +271,13 @@ internal static class ConfigService
         var root = new Dictionary<string, object>
         {
             ["client"] = clientSection,
+            // No enabled/kill_switch/restore_on_exit: unimplemented in the
+            // core (v1.5) and refused there when non-default; omitting the
+            // keys selects the core defaults.
             ["full_tunnel"] = new Dictionary<string, object>
             {
-                ["enabled"] = cfg.FullTunnel.Enabled,
                 ["mtu"] = cfg.FullTunnel.Mtu,
                 ["dns_mode"] = cfg.FullTunnel.DnsMode,
-                ["kill_switch"] = cfg.FullTunnel.KillSwitch,
-                ["restore_on_exit"] = cfg.FullTunnel.RestoreOnExit,
                 ["include_private_lan_direct"] = cfg.FullTunnel.IncludePrivateLanDirect,
                 // File-only switch: no GUI control, but Save must not drop it.
                 ["reuse_adapter"] = cfg.FullTunnel.ReuseAdapter,

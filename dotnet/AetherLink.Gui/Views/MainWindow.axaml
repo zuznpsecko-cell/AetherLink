@@ -89,7 +89,6 @@
                             <TextBlock Text="Selecting another profile while connected reconnects the tunnel."
                                        FontSize="11" TextWrapping="Wrap" />
                             <TextBlock Text="Shared settings" FontWeight="Bold" Margin="0,8,0,0" />
-                            <CheckBox Content="Full tunnel" IsChecked="{Binding FullTunnel}" />
                             <TextBlock Text="DNS mode" />
                             <TextBox Text="{Binding DnsMode}" />
                             <TextBlock Text="{Binding ConfigPath, StringFormat='Config: {0}'}" FontSize="11" />
