@@ -272,11 +272,13 @@ fn background_command(prog: &str) -> std::process::Command {
 fn redacted_args(args: &[String]) -> String {
     let mut out = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
-        let prev_is_secret_key = i > 0
-            && (args[i - 1].eq_ignore_ascii_case("password")
-                || args[i - 1].eq_ignore_ascii_case("psk"));
+        let prev_is_secret_key = i > 0 && {
+            let prev = args[i - 1].trim_start_matches('-');
+            prev.eq_ignore_ascii_case("password") || prev.eq_ignore_ascii_case("psk")
+        };
         let inline_secret = arg.split_once('=').is_some_and(|(k, _)| {
-            k.eq_ignore_ascii_case("password") || k.eq_ignore_ascii_case("psk")
+            let key = k.trim_start_matches('-');
+            key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("psk")
         });
         if prev_is_secret_key || inline_secret {
             out.push("***".to_string());
