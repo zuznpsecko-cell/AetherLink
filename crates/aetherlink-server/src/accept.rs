@@ -72,6 +72,15 @@ pub struct ServerCtx {
     pub live_connections: Arc<AtomicUsize>,
     /// Hard cap on concurrently served connections.
     pub max_connections: usize,
+    /// Hard cap on *established* connections per source IP (0 = unlimited).
+    ///
+    /// The global cap alone lets one authenticated peer fill every slot
+    /// with long-lived tunnels; this bounds a single address's share. The
+    /// handshake phase is bounded separately ([`MAX_PENDING_PER_IP`]).
+    pub max_connections_per_ip: usize,
+    /// Live established-connection counts per source IP. Entries vanish at
+    /// zero, so the map cannot grow unboundedly.
+    pub live_per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
     /// Which resolved addresses the relay may dial (DEC-021).
     ///
     /// Applied in `relay::dial_tcp` / `relay::relay_udp` **after** resolution:
@@ -181,6 +190,30 @@ impl ServerCtx {
     pub fn live_connections(&self) -> usize {
         self.live_connections.load(Ordering::Relaxed)
     }
+
+    /// Claim an established-connection slot for `ip`, or `None` when this
+    /// address already holds `max_connections_per_ip` served connections.
+    ///
+    /// A zero cap means unlimited and counts nothing — existing configs
+    /// keep today's behaviour exactly. The returned guard releases the
+    /// slot on drop, including on panic.
+    #[must_use]
+    pub fn try_acquire_established(&self, ip: IpAddr) -> Option<EstablishedSlot> {
+        if self.max_connections_per_ip == 0 {
+            return Some(EstablishedSlot::unlimited());
+        }
+        let ip = peer_key(ip);
+        let mut counts = self.live_per_ip.lock().ok()?;
+        let count = counts.entry(ip).or_insert(0);
+        if *count >= self.max_connections_per_ip {
+            return None;
+        }
+        *count += 1;
+        Some(EstablishedSlot {
+            map: Some(Arc::clone(&self.live_per_ip)),
+            ip: Some(ip),
+        })
+    }
 }
 
 /// RAII guard for one in-flight connection: releases the slot on drop, so a
@@ -194,6 +227,62 @@ impl Drop for ConnectionSlot {
         let _ = self
             .0
             .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+}
+
+/// Normalise a peer address for per-IP accounting: the IPv4-mapped IPv6
+/// form (`::ffff:127.0.0.1`) shares the plain IPv4 counter.
+fn peer_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+/// RAII guard for one established connection's per-IP slot: claiming it is
+/// what [`ServerCtx::try_acquire_established`] returns, dropping it frees
+/// the count (also under panic unwinding). The unlimited variant (cap 0,
+/// or an unattributable peer) tracks nothing.
+pub struct EstablishedSlot {
+    map: Option<Arc<Mutex<HashMap<IpAddr, usize>>>>,
+    ip: Option<IpAddr>,
+}
+
+impl EstablishedSlot {
+    fn unlimited() -> Self {
+        Self {
+            map: None,
+            ip: None,
+        }
+    }
+}
+
+impl Drop for EstablishedSlot {
+    fn drop(&mut self) {
+        if let Some(map) = self.map.take() {
+            if let Some(ip) = self.ip.take() {
+                if let Ok(mut counts) = map.lock() {
+                    match counts.get_mut(&ip) {
+                        Some(count) if *count > 1 => *count -= 1,
+                        Some(_) => {
+                            counts.remove(&ip);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Claim the established slot for `peer_ip` at a served-path handoff.
+///
+/// An unattributable peer (`peer_addr` failed) passes through uncounted,
+/// like the pending-handshake cap: the global cap still bounds it.
+fn claim_established(ctx: &ServerCtx, peer_ip: Option<IpAddr>) -> Option<EstablishedSlot> {
+    match peer_ip {
+        Some(ip) => ctx.try_acquire_established(ip),
+        None => Some(EstablishedSlot::unlimited()),
     }
 }
 
@@ -1230,19 +1319,20 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         .peer_addr()
         .map(|a| a.to_string())
         .unwrap_or_else(|_| "unknown".to_string());
+    let peer_ip = sock.peer_addr().map(|a| a.ip()).ok();
 
     // Per-IP pending cap: shed (clean EOF — the socket is dropped) instead
     // of queueing when this address already owns MAX_PENDING_PER_IP
     // unfinished handshakes. Released the moment a served path is reached.
-    let mut pending = match sock.peer_addr().map(|a| a.ip()) {
-        Ok(ip) => match PendingSlot::try_new(ip) {
+    let mut pending = match peer_ip {
+        Some(ip) => match PendingSlot::try_new(ip) {
             Some(slot) => Some(slot),
             None => {
                 debug_log("accept: per-IP pending handshake cap reached, shedding socket");
                 return Path::Closed;
             }
         },
-        Err(_) => None,
+        None => None,
     };
 
     // Nagle would stall our small per-frame writes behind delayed ACKs.
@@ -1284,15 +1374,23 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
     };
-    let sess = match auth {
+    // The established slot is claimed at the handoff from the pending slot
+    // (tunnel arm below) and held for the connection's whole served life.
+    let (sess, _established) = match auth {
         Ok(s) => {
             debug_log("accept: auth ok, tunnel");
             // Reached a served path: stop counting this connection as a
-            // pending handshake (the per-IP cap only guards the handshake).
+            // pending handshake (that cap only guards the handshake) and
+            // hand over to the established per-IP slot. One authenticated
+            // peer must not be able to fill every global slot.
             if let Some(slot) = pending.take() {
                 slot.release();
             }
-            s
+            let Some(established) = claim_established(ctx, peer_ip) else {
+                debug_log("accept: per-IP connection cap reached, closing tunnel");
+                return Path::Closed;
+            };
+            (s, established)
         }
         Err(e) => {
             debug_log(&format!("accept: auth failed ({e}), static fallback"));
@@ -1313,10 +1411,15 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             if hostile {
                 return Path::Closed;
             }
-            // The static site is a served path too: not pending anymore.
+            // The static site is a served path too: not pending anymore,
+            // handed over to the established per-IP slot like the tunnel.
             if let Some(slot) = pending.take() {
                 slot.release();
             }
+            let Some(_established) = claim_established(ctx, peer_ip) else {
+                debug_log("accept: per-IP connection cap reached, closing static socket");
+                return Path::Closed;
+            };
             serve_static(&mut stream, &ctx.site, &consumed);
             return Path::Static;
         }

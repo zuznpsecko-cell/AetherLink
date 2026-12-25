@@ -33,6 +33,28 @@ pub fn classify_dial_err(e: &std::io::Error) -> DialFail {
     }
 }
 
+/// Split resolved candidates into (any_denied, allowed in resolver order).
+///
+/// A name can resolve to a mix of allowed and denied addresses (DEC-021):
+/// a denied sibling must not veto the allowed ones — the caller tries each
+/// allowed candidate in turn and only refuses the target outright when no
+/// candidate survives the policy.
+fn partition_candidates(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+    egress: &EgressPolicy,
+) -> (bool, Vec<SocketAddr>) {
+    let mut denied = false;
+    let mut allowed = Vec::new();
+    for addr in addrs {
+        if egress.check(addr.ip()).is_ok() {
+            allowed.push(addr);
+        } else {
+            denied = true;
+        }
+    }
+    (denied, allowed)
+}
+
 /// Dial `(addr, port)` for a relayed stream.
 ///
 /// Failure kind travels with the error so the loop cools down only
@@ -40,24 +62,23 @@ pub fn classify_dial_err(e: &std::io::Error) -> DialFail {
 ///
 /// Runs in the per-stream worker, never on the tunnel loop (DEC-022). The
 /// egress check (DEC-021) is applied per **resolved** address: a name says
-/// nothing about where it points.
+/// nothing about where it points. Denied siblings are skipped, not fatal:
+/// `Refused` is reported only when no candidate survives the policy.
 pub fn dial_tcp(
     addr: &str,
     port: u16,
     egress: &EgressPolicy,
 ) -> std::result::Result<TcpStream, DialFail> {
     let target = format!("{addr}:{port}");
-    let mut last = DialFail::Transient;
     let addrs = match target.to_socket_addrs() {
         Ok(a) => a,
         Err(_) => return Err(DialFail::Transient),
     };
-    for sock_addr in addrs {
-        if egress.check(sock_addr.ip()).is_err() {
-            // Definitive: the policy will refuse this target on every retry,
-            // so classify as refused and let the caller cool it down.
-            return Err(DialFail::Refused);
-        }
+    let (denied, allowed) = partition_candidates(addrs, egress);
+    let mut last = DialFail::Transient;
+    let mut attempted = false;
+    for sock_addr in allowed {
+        attempted = true;
         match TcpStream::connect_timeout(&sock_addr, TCP_DIAL_TIMEOUT) {
             Ok(stream) => {
                 // Leave SO_SNDBUF/SO_RCVBUF unlocked so Linux tcp_rmem/tcp_wmem
@@ -72,8 +93,25 @@ pub fn dial_tcp(
             Err(e) => last = classify_dial_err(&e),
         }
     }
-    let _ = target;
+    // No candidate survived the policy: definitive (the policy refuses
+    // this target on every retry), so classify as refused and let the
+    // caller cool it down — the same verdict the old first-denied early
+    // return produced.
+    if denied && !attempted {
+        return Err(DialFail::Refused);
+    }
     Err(last)
+}
+
+/// Unspecified bind address in `dest`'s family: an IPv4 socket cannot
+/// `connect` to an IPv6 destination (and vice versa), so the ephemeral
+/// socket must start in the destination's family.
+fn udp_bind_addr(dest: &SocketAddr) -> &'static str {
+    if dest.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    }
 }
 
 /// Relay one UDP datagram: send `payload`, wait for the reply.
@@ -124,7 +162,7 @@ pub fn relay_udp(
             }
         },
     };
-    let sock = UdpSocket::bind("0.0.0.0:0")
+    let sock = UdpSocket::bind(udp_bind_addr(&dest))
         .map_err(|e| ServerError::RelayError(format!("udp bind: {e}")))?;
     sock.connect(dest)
         .map_err(|e| ServerError::RelayError(format!("udp connect {target}: {e}")))?;
@@ -240,5 +278,55 @@ mod dead_cache_tests {
     fn unknown_target_never_skipped() {
         let dead: HashMap<(String, u16), Instant> = HashMap::new();
         assert!(!is_fresh_dead(&dead, "10.9.9.9", 443, Instant::now()));
+    }
+}
+
+#[cfg(test)]
+mod dial_candidate_tests {
+    use super::*;
+
+    fn addr(ip: &str) -> SocketAddr {
+        format!("{ip}:443").parse().expect("addr")
+    }
+
+    #[test]
+    fn denied_sibling_does_not_veto_allowed_candidates() {
+        // Given: RFC1918 (denied under deny_private) mixed with public
+        let policy = EgressPolicy::new(true, Vec::new(), Vec::new());
+        let candidates = [
+            addr("10.0.0.1"),
+            addr("1.2.3.4"),
+            addr("192.168.1.1"),
+            addr("8.8.4.4"),
+        ];
+        // When: partitioning
+        let (denied, allowed) = partition_candidates(candidates, &policy);
+        // Then: denial is noted, but allowed candidates survive in order
+        assert!(denied);
+        assert_eq!(allowed, vec![addr("1.2.3.4"), addr("8.8.4.4")]);
+    }
+
+    #[test]
+    fn all_denied_candidates_leave_nothing_to_dial() {
+        let policy = EgressPolicy::new(true, Vec::new(), Vec::new());
+        let (denied, allowed) = partition_candidates([addr("127.0.0.1")], &policy);
+        assert!(denied);
+        assert!(allowed.is_empty());
+    }
+
+    #[test]
+    fn permissive_policy_allows_everything() {
+        let policy = EgressPolicy::permissive();
+        let (denied, allowed) =
+            partition_candidates([addr("127.0.0.1"), addr("10.0.0.1")], &policy);
+        assert!(!denied);
+        assert_eq!(allowed.len(), 2);
+    }
+
+    #[test]
+    fn udp_bind_matches_destination_family() {
+        assert_eq!(udp_bind_addr(&addr("127.0.0.1")), "0.0.0.0:0");
+        let v6: SocketAddr = "[::1]:53".parse().expect("v6 addr");
+        assert_eq!(udp_bind_addr(&v6), "[::]:0");
     }
 }

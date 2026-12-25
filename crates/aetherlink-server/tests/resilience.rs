@@ -106,6 +106,8 @@ fn ctx_with(max_connections: usize) -> ServerCtx {
         egress: aetherlink_server::egress::EgressPolicy::permissive(),
         live_connections: Arc::new(AtomicUsize::new(0)),
         max_connections,
+        max_connections_per_ip: 0,
+        live_per_ip: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         max_streams: aetherlink_server::accept::DEFAULT_MAX_STREAMS,
     }
 }

@@ -20,6 +20,11 @@ server:
   # Concurrent connections (each costs a thread with a 4 MiB stack).
   # Past this the accept loop drops new sockets instead of queueing them.
   max_connections: 512
+  # Established (post-AUTH) connections per source IP. 0 = unlimited.
+  # Without a cap one authenticated peer can fill every global slot above
+  # with long-lived tunnels; raise it if many legitimate clients share
+  # one public IP (big NAT).
+  max_connections_per_ip: 64
   # Egress policy: which *resolved* addresses the server may connect to on the
   # client's behalf (DEC-021). deny_private keeps it off loopback, RFC1918,
   # link-local, CGNAT, ULA and cloud metadata (169.254.169.254). Turn it off

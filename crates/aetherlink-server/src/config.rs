@@ -19,6 +19,7 @@ const SERVER_KEYS: &[&str] = &[
     "dns_upstream",
     "max_streams",
     "max_connections",
+    "max_connections_per_ip",
     "egress",
     "blocked_domains",
     "blocked_domains_file",
@@ -76,6 +77,11 @@ pub struct ServerConfig {
     pub max_streams: usize,
     /// Max concurrently served connections (DoS bound: one thread each).
     pub max_connections: usize,
+    /// Max concurrently *established* connections from one source IP.
+    /// 0 = unlimited (the historical behaviour; configs predating the key
+    /// keep it). The shipped example recommends a finite cap so one
+    /// authenticated peer cannot fill every global slot.
+    pub max_connections_per_ip: usize,
     /// Inline blocked suffixes (`full:` prefix = exact host).
     pub blocked_domains: Vec<String>,
     /// Optional path to a flat blocklist file (category-ads-all format).
@@ -100,6 +106,7 @@ impl std::fmt::Debug for ServerConfig {
             .field("dns_upstream", &self.dns_upstream)
             .field("max_streams", &self.max_streams)
             .field("max_connections", &self.max_connections)
+            .field("max_connections_per_ip", &self.max_connections_per_ip)
             .field("blocked_domains", &self.blocked_domains)
             .field("blocked_domains_file", &self.blocked_domains_file)
             .field("blocklist_enabled", &self.blocklist_enabled)
@@ -233,6 +240,12 @@ impl ServerConfig {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(crate::accept::DEFAULT_MAX_CONNECTIONS as u64)
                 .max(1) as usize,
+            // 0 = unlimited on purpose (no clamp): configs without the key
+            // keep the historical behaviour; the example recommends 64.
+            max_connections_per_ip: doc
+                .get("max_connections_per_ip")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize,
         })
     }
 }
