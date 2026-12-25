@@ -289,6 +289,9 @@ fn server_config_debug_never_prints_psk() {
     // When: Debug-formatted
     let dbg = format!("{cfg:?}");
     // Then: the PSK is masked
-    assert!(!dbg.contains("test-psk-32-bytes"), "PSK leaked into Debug: {dbg}");
+    assert!(
+        !dbg.contains("test-psk-32-bytes"),
+        "PSK leaked into Debug: {dbg}"
+    );
     assert!(dbg.contains("***"));
 }

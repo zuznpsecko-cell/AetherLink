@@ -149,11 +149,17 @@ fn unimplemented_full_tunnel_options_are_refused_not_ignored() {
     // Given: options the core reads from the file but cannot honour in v1.5
     for (extra, needle) in [
         ("full_tunnel:\n    kill_switch: true\n", "kill_switch"),
-        ("full_tunnel:\n    restore_on_exit: false\n", "restore_on_exit"),
+        (
+            "full_tunnel:\n    restore_on_exit: false\n",
+            "restore_on_exit",
+        ),
         ("full_tunnel:\n    enabled: false\n", "enabled"),
         ("full_tunnel:\n    dns_mode: leak\n", "dns_mode"),
         ("full_tunnel:\n    dns_mode: tunnel\n    mtu: 500\n", "mtu"),
-        ("full_tunnel:\n    dns_mode: tunnel\n    mtu: 65535\n", "mtu"),
+        (
+            "full_tunnel:\n    dns_mode: tunnel\n    mtu: 65535\n",
+            "mtu",
+        ),
     ] {
         let raw = format!(
             "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  {extra}"
@@ -181,9 +187,7 @@ fn placeholder_psk_is_refused() {
         "CHANGE-ME-HIGH-ENTROPY",
         "replace-with-a-real-psk-32-bytes!",
     ] {
-        let raw = format!(
-            "client:\n  server_addr: 127.0.0.1:443\n  psk: {psk}\n"
-        );
+        let raw = format!("client:\n  server_addr: 127.0.0.1:443\n  psk: {psk}\n");
         // When: parsed
         let result = ClientConfig::parse(&doc(&raw));
         // Then: refused -- a public secret must never start a tunnel
@@ -218,8 +222,14 @@ fn config_debug_never_prints_secrets() {
     // When: Debug-formatted (any log line, any bug report paste)
     let dbg = format!("{cfg:?}");
     // Then: no secret in the output
-    assert!(!dbg.contains("test-psk-32-bytes"), "PSK leaked into Debug: {dbg}");
-    assert!(!dbg.contains("hotspot-secret"), "hotspot password leaked: {dbg}");
+    assert!(
+        !dbg.contains("test-psk-32-bytes"),
+        "PSK leaked into Debug: {dbg}"
+    );
+    assert!(
+        !dbg.contains("hotspot-secret"),
+        "hotspot password leaked: {dbg}"
+    );
     assert!(dbg.contains("***"));
 }
 

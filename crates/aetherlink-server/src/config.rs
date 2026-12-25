@@ -26,11 +26,7 @@ const SERVER_KEYS: &[&str] = &[
 ];
 
 /// Reject any key outside `allowed` in a table section.
-fn reject_unknown_keys(
-    doc: &serde_json::Value,
-    allowed: &[&str],
-    section: &str,
-) -> Result<()> {
+fn reject_unknown_keys(doc: &serde_json::Value, allowed: &[&str], section: &str) -> Result<()> {
     let Some(map) = doc.as_object() else {
         return Err(ServerError::ConfigError(format!(
             "{section} must be a table"
@@ -184,9 +180,7 @@ impl ServerConfig {
                     arr.iter()
                         .map(|item| {
                             item.as_str().map(str::to_string).ok_or_else(|| {
-                                ServerError::ConfigError(format!(
-                                    "{field} entries must be strings"
-                                ))
+                                ServerError::ConfigError(format!("{field} entries must be strings"))
                             })
                         })
                         .collect()

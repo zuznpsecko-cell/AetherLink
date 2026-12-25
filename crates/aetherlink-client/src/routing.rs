@@ -93,9 +93,12 @@ impl Rule {
                     )));
                 }
             }
-            if map.keys().filter(|k| {
-                ["cidr", "ip", "ip_range", "domain", "suffix"].contains(&k.as_str())
-            }).count() > 1 {
+            if map
+                .keys()
+                .filter(|k| ["cidr", "ip", "ip_range", "domain", "suffix"].contains(&k.as_str()))
+                .count()
+                > 1
+            {
                 return Err(ClientError::RoutingError(
                     "rule.when must contain exactly one matcher".to_string(),
                 ));

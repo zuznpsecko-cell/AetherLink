@@ -95,9 +95,9 @@ fn state_save_is_atomic_and_overwrites() {
         tun_ifindex: None,
     };
     state.save(&path).expect("first save");
-    state.applied.push(AppliedChange::DnsOverride(vec![
-        "10.255.0.1".to_string(),
-    ]));
+    state
+        .applied
+        .push(AppliedChange::DnsOverride(vec!["10.255.0.1".to_string()]));
     // When: saved again over the existing file (rename must replace, not fail)
     state.save(&path).expect("overwrite save");
     // Then: reload sees the second version, whole.

@@ -45,11 +45,7 @@ const FULL_TUNNEL_KEYS: &[&str] = &[
 /// Manual `Value` parsing used to ignore unknown keys, so a typo (or a
 /// key written into the wrong section) silently changed nothing while
 /// looking configured. Fail at the boundary instead, naming the key.
-fn reject_unknown_keys(
-    doc: &serde_json::Value,
-    allowed: &[&str],
-    section: &str,
-) -> Result<()> {
+fn reject_unknown_keys(doc: &serde_json::Value, allowed: &[&str], section: &str) -> Result<()> {
     let Some(map) = doc.as_object() else {
         return Err(ClientError::ConfigError(format!(
             "{section} must be a table"
@@ -359,10 +355,7 @@ impl ClientConfig {
             }
         };
         let dns_client = dns_at(doc.get("dns_mode"), "client")?;
-        let dns_full = dns_at(
-            full.and_then(|f| f.get("dns_mode")),
-            "full_tunnel",
-        )?;
+        let dns_full = dns_at(full.and_then(|f| f.get("dns_mode")), "full_tunnel")?;
         if let (Some(a), Some(b)) = (&dns_client, &dns_full) {
             if a != b {
                 return Err(ClientError::ConfigError(format!(
@@ -370,7 +363,9 @@ impl ClientConfig {
                 )));
             }
         }
-        let dns_mode = dns_client.or(dns_full).unwrap_or_else(|| "tunnel".to_string());
+        let dns_mode = dns_client
+            .or(dns_full)
+            .unwrap_or_else(|| "tunnel".to_string());
         if dns_mode != "tunnel" {
             return Err(ClientError::ConfigError(
                 "dns_mode must be tunnel (v1.5 only supports tunnel)".to_string(),
@@ -400,11 +395,7 @@ impl ClientConfig {
         let mut rules = Ruleset::with_private_lan_direct(include_private_lan_direct);
         let routing = doc.get("routing");
         if let Some(section) = routing {
-            reject_unknown_keys(
-                section,
-                &["default_action", "presets", "rules"],
-                "routing",
-            )?;
+            reject_unknown_keys(section, &["default_action", "presets", "rules"], "routing")?;
         }
         // `routing.default_action` was written by the GUI/example but never
         // read (the ruleset hardcoded `tunnel`). Honour it now.
@@ -464,7 +455,11 @@ fn parse_hotspot(section: Option<&serde_json::Value>) -> Result<HotspotConfig> {
     let Some(section) = section else {
         return Ok(HotspotConfig::default());
     };
-    reject_unknown_keys(section, &["enabled", "ssid", "password", "iface"], "hotspot")?;
+    reject_unknown_keys(
+        section,
+        &["enabled", "ssid", "password", "iface"],
+        "hotspot",
+    )?;
     if section.get("enabled").is_some_and(|v| !v.is_boolean()) {
         let msg = "hotspot.enabled must be a boolean".to_string();
         return Err(ClientError::ConfigError(msg));
@@ -590,11 +585,7 @@ fn parse_android(
     let Some(section) = android else {
         return Ok((AndroidSplit::default(), default_lan_direct));
     };
-    reject_unknown_keys(
-        section,
-        &["split", "use_full_tunnel_lan_direct"],
-        "android",
-    )?;
+    reject_unknown_keys(section, &["split", "use_full_tunnel_lan_direct"], "android")?;
     let split = match section.get("split") {
         Some(split) if !split.is_null() => {
             if !split.is_object() {

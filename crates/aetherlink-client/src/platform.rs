@@ -275,11 +275,9 @@ fn redacted_args(args: &[String]) -> String {
         let prev_is_secret_key = i > 0
             && (args[i - 1].eq_ignore_ascii_case("password")
                 || args[i - 1].eq_ignore_ascii_case("psk"));
-        let inline_secret = arg
-            .split_once('=')
-            .is_some_and(|(k, _)| {
-                k.eq_ignore_ascii_case("password") || k.eq_ignore_ascii_case("psk")
-            });
+        let inline_secret = arg.split_once('=').is_some_and(|(k, _)| {
+            k.eq_ignore_ascii_case("password") || k.eq_ignore_ascii_case("psk")
+        });
         if prev_is_secret_key || inline_secret {
             out.push("***".to_string());
         } else {
@@ -572,10 +570,7 @@ impl Platform for RealPlatform {
             ));
         }
         let args = windows::ipv6_block_args();
-        aetherlink_netstack::debug_log(&format!(
-            "run: powershell.exe {}",
-            redacted_args(&args)
-        ));
+        aetherlink_netstack::debug_log(&format!("run: powershell.exe {}", redacted_args(&args)));
         let child = background_command("powershell.exe")
             .args(&args)
             .stdout(std::process::Stdio::piped())
@@ -1350,7 +1345,10 @@ mod redacted_args_tests {
         .collect();
         let shown = redacted_args(&args);
         assert!(!shown.contains("super-secret-wifi"), "leaked: {shown}");
-        assert!(shown.contains("ssid MyNet"), "plain args stay readable: {shown}");
+        assert!(
+            shown.contains("ssid MyNet"),
+            "plain args stay readable: {shown}"
+        );
 
         // Inline key=value secrets are masked too.
         let inline = redacted_args(&["--psk=inline-secret".to_string()]);
