@@ -5,8 +5,12 @@
 
 #[test]
 fn client_example_parses() {
-    // Given: shipped client example
-    let raw = std::fs::read_to_string("../../configs/client.example.yaml").expect("example");
+    // Given: shipped client example. Its PSK is the public placeholder,
+    // which the parser now refuses -- swap in a test secret to validate
+    // the rest of the shipped shape.
+    let raw = std::fs::read_to_string("../../configs/client.example.yaml")
+        .expect("example")
+        .replace("change-me-high-entropy", "test-psk-32-bytes-long-exactly!!");
     let doc: serde_json::Value = serde_yaml::from_str(&raw).expect("yaml");
     // When: validated → Then: accepted with tunnel DNS and example server.
     let cfg = aetherlink_client::config::ClientConfig::parse(&doc).expect("valid");
@@ -113,6 +117,120 @@ fn short_psk_is_rejected_in_bytes() {
     // Two-byte UTF-8 characters count as two bytes each.
     parse(&"ж".repeat(min / 2)).expect("16 bytes of Cyrillic");
     assert!(parse(&"ж".repeat(min / 2 - 1)).is_err());
+}
+
+#[test]
+fn unknown_client_keys_are_refused() {
+    use aetherlink_client::config::ClientConfig;
+    fn doc(raw: &str) -> serde_json::Value {
+        serde_yaml::from_str(raw).expect("yaml")
+    }
+    // Given: a typo'd protective flag and a key in the wrong section
+    for raw in [
+        "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  kill_swich: true\n",
+        "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  mtu: 9000\n",
+        "clien:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n",
+    ] {
+        // When: parsed
+        let result = ClientConfig::parse(&doc(raw));
+        // Then: refused, naming the mistake, instead of silently ignored
+        assert!(result.is_err(), "must refuse typo config: {raw:?}");
+        let msg = format!("{}", result.unwrap_err());
+        assert!(msg.contains("unknown"), "error must say unknown: {msg}");
+    }
+}
+
+#[test]
+fn unimplemented_full_tunnel_options_are_refused_not_ignored() {
+    use aetherlink_client::config::ClientConfig;
+    fn doc(raw: &str) -> serde_json::Value {
+        serde_yaml::from_str(raw).expect("yaml")
+    }
+    // Given: options the core reads from the file but cannot honour in v1.5
+    for (extra, needle) in [
+        ("full_tunnel:\n    kill_switch: true\n", "kill_switch"),
+        (
+            "full_tunnel:\n    restore_on_exit: false\n",
+            "restore_on_exit",
+        ),
+        ("full_tunnel:\n    enabled: false\n", "enabled"),
+        ("full_tunnel:\n    dns_mode: leak\n", "dns_mode"),
+        ("full_tunnel:\n    dns_mode: tunnel\n    mtu: 500\n", "mtu"),
+        (
+            "full_tunnel:\n    dns_mode: tunnel\n    mtu: 65535\n",
+            "mtu",
+        ),
+    ] {
+        let raw = format!(
+            "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  {extra}"
+        );
+        // When: parsed
+        let result = ClientConfig::parse(&doc(&raw));
+        // Then: refused loudly (the user believes the protection exists)
+        assert!(result.is_err(), "must refuse: {raw:?}");
+        assert!(
+            format!("{}", result.unwrap_err()).contains(needle),
+            "error must mention {needle}"
+        );
+    }
+}
+
+#[test]
+fn placeholder_psk_is_refused() {
+    use aetherlink_client::config::ClientConfig;
+    fn doc(raw: &str) -> serde_json::Value {
+        serde_yaml::from_str(raw).expect("yaml")
+    }
+    // Given: the shipped example secret, verbatim (passes the length floor)
+    for psk in [
+        "change-me-high-entropy",
+        "CHANGE-ME-HIGH-ENTROPY",
+        "replace-with-a-real-psk-32-bytes!",
+    ] {
+        let raw = format!("client:\n  server_addr: 127.0.0.1:443\n  psk: {psk}\n");
+        // When: parsed
+        let result = ClientConfig::parse(&doc(&raw));
+        // Then: refused -- a public secret must never start a tunnel
+        assert!(result.is_err(), "must refuse placeholder: {psk}");
+    }
+}
+
+#[test]
+fn routing_default_action_is_honoured() {
+    use aetherlink_client::config::ClientConfig;
+    use aetherlink_client::routing::Action;
+    fn doc(raw: &str) -> serde_json::Value {
+        serde_yaml::from_str(raw).expect("yaml")
+    }
+    // Given: GUI-written default_action=direct (was silently ignored)
+    let raw = "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  routing:\n    default_action: direct\n";
+    // When: parsed
+    let cfg = ClientConfig::parse(&doc(raw)).expect("parses");
+    // Then: the ruleset carries it
+    assert_eq!(cfg.rules.default_action, Action::Direct);
+}
+
+#[test]
+fn config_debug_never_prints_secrets() {
+    use aetherlink_client::config::ClientConfig;
+    fn doc(raw: &str) -> serde_json::Value {
+        serde_yaml::from_str(raw).expect("yaml")
+    }
+    // Given: a config with PSK and hotspot password
+    let raw = "client:\n  server_addr: 127.0.0.1:443\n  psk: test-psk-32-bytes-long-exactly!!\n  hotspot:\n    enabled: true\n    ssid: test-net\n    password: hotspot-secret-42\n";
+    let cfg = ClientConfig::parse(&doc(raw)).expect("parses");
+    // When: Debug-formatted (any log line, any bug report paste)
+    let dbg = format!("{cfg:?}");
+    // Then: no secret in the output
+    assert!(
+        !dbg.contains("test-psk-32-bytes"),
+        "PSK leaked into Debug: {dbg}"
+    );
+    assert!(
+        !dbg.contains("hotspot-secret"),
+        "hotspot password leaked: {dbg}"
+    );
+    assert!(dbg.contains("***"));
 }
 
 /// `hotspot` section: off by default, validated only while enabled, and

@@ -64,6 +64,18 @@ pub type SocketHandle = std::os::windows::io::RawSocket;
 /// Reconfiguration mutex: up/down never interleave.
 static RECONFIGURE: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
+/// Take [`RECONFIGURE`], recovering from poisoning instead of panicking.
+///
+/// The mutex guards only exclusion (no interior state to corrupt), so a
+/// previous holder panicking must not wedge every future `up`/`down` for
+/// the life of the process -- the same poison-tolerant policy the FFI
+/// handle table and the nonce cache already use (DEC-024).
+fn lock_reconfigure() -> std::sync::MutexGuard<'static, ()> {
+    RECONFIGURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// True when a snapshot still carries our virtual resolver.
 fn snapshot_has_tunnel_dns(snap: &Snapshot) -> bool {
     snap.dns_servers
@@ -204,7 +216,7 @@ pub(crate) fn prepare_connect(
     platform: &mut dyn Platform,
     config: &ClientConfig,
 ) -> Result<Vec<SocketAddr>> {
-    let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    let _guard = lock_reconfigure();
     if platform.state_path().exists() {
         return Err(ClientError::StaleState(
             "tunnel already up or stale state file: run down/cleanup first".to_string(),
@@ -291,7 +303,7 @@ fn up_with_server_hooked(
     server_ip: IpAddr,
     hooks: &mut UpHooks<'_>,
 ) -> Result<()> {
-    let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    let _guard = lock_reconfigure();
     let up_started = Instant::now();
     let state_path = platform.state_path();
     if state_path.exists() {
@@ -672,7 +684,7 @@ impl<T> Pending<T> {
 /// fails its caller (idempotent by contract). Replay outcomes are traced
 /// (never silent) under `AETHERLINK_DEBUG`.
 pub fn down(platform: &mut dyn Platform) -> Result<()> {
-    let _guard = RECONFIGURE.lock().expect("reconfigure mutex");
+    let _guard = lock_reconfigure();
     // Hotspot first: its NAT points into the TUN, so stop sharing before
     // the device goes away (no-op when no sidecar was ever written).
     let _ = platform.hotspot_down();

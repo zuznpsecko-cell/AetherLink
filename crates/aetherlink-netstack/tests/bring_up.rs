@@ -84,6 +84,40 @@ fn up_state_roundtrip_carries_applied_log() {
 }
 
 #[test]
+fn state_save_is_atomic_and_overwrites() {
+    // Given: a state file saved twice (the up path saves on every step)
+    use aetherlink_netstack::tun::UpState;
+    let path = std::env::temp_dir().join("aether-test-atomic-state.json");
+    let mut state = UpState {
+        snapshot: sample_snapshot(),
+        applied: vec![AppliedChange::DefaultViaTun],
+        dns_iface: "Ethernet 3".to_string(),
+        tun_ifindex: None,
+    };
+    state.save(&path).expect("first save");
+    state
+        .applied
+        .push(AppliedChange::DnsOverride(vec!["10.255.0.1".to_string()]));
+    // When: saved again over the existing file (rename must replace, not fail)
+    state.save(&path).expect("overwrite save");
+    // Then: reload sees the second version, whole.
+    let back = UpState::load(&path).expect("load");
+    assert_eq!(back, state);
+    // And: no temp sibling is left behind by a successful save.
+    let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .expect("temp dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains("aether-test-atomic-state.tmp")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn rollback_plan_reverses_lifo() {
     // Given: three applied changes in order
     let log = vec![

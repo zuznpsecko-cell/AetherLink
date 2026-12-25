@@ -99,9 +99,12 @@ fn ffi_server_rejects_null_and_bad_config() {
 
 #[test]
 fn ffi_accepts_yaml_configs() {
-    // Given: the shipped client example (YAML, hosts pass file content)
-    let client_yaml =
-        std::fs::read_to_string("../../configs/client.example.yaml").expect("example yaml");
+    // Given: the shipped client example (YAML, hosts pass file content;
+    // its placeholder PSK is swapped for a test secret -- the core now
+    // refuses the public placeholder at parse time).
+    let client_yaml = std::fs::read_to_string("../../configs/client.example.yaml")
+        .expect("example yaml")
+        .replace("change-me-high-entropy", "ffi-test-psk-0123");
     // When: creating from the YAML document
     let ch = unsafe { aether_client_create(c(&client_yaml).as_ptr()) };
     // Then: accepted (YAML falls back when JSON fails)

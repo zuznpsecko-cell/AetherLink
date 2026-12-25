@@ -84,12 +84,24 @@ pub fn derive_keys_multi(master_secret: &[u8], salt: &[u8], labels: &[&[u8]]) ->
 /// Holds the derived TX and RX keys for a session direction.
 /// For the client: TX = client->server, RX = server->client
 /// For the server: TX = server->client, RX = client->server
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SessionKeys {
     /// Key for encrypting outgoing frames
     pub tx_key: AeadKey,
     /// Key for decrypting incoming frames
     pub rx_key: AeadKey,
+}
+
+/// Manual `Debug`: the derived form printed both traffic keys, so a single
+/// `{:?}` in a log line would leak the session secrets. Keys are traffic
+/// secrets exactly like a PSK and must never be printable.
+impl std::fmt::Debug for SessionKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionKeys")
+            .field("tx_key", &"***")
+            .field("rx_key", &"***")
+            .finish()
+    }
 }
 
 impl SessionKeys {
