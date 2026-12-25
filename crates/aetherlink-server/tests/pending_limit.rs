@@ -255,7 +255,6 @@ fn second_tunnel_from_same_ip_is_shed_at_established_cap() {
             let _ = path_tx.send(path);
         });
     });
-    drop(path_tx);
 
     let ip: IpAddr = "127.0.0.1".parse().expect("ip");
 
