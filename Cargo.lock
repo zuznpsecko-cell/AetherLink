@@ -35,7 +35,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "socket2 0.5.10",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "tracing",
 ]
@@ -58,7 +58,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "webpki-roots",
 ]
@@ -75,7 +75,7 @@ dependencies = [
  "serde",
  "sha2",
  "subtle",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "zeroize",
 ]
 
@@ -95,7 +95,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -108,7 +108,7 @@ dependencies = [
  "pretty_assertions",
  "rand",
  "serde",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "zeroize",
 ]
 
@@ -122,7 +122,7 @@ dependencies = [
  "bytes",
  "pretty_assertions",
  "serde",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
 ]
 
@@ -140,7 +140,7 @@ dependencies = [
  "serde_json",
  "smoltcp",
  "socket2 0.5.10",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "wintun",
 ]
@@ -174,7 +174,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "tracing",
 ]
