@@ -295,3 +295,26 @@ fn server_config_debug_never_prints_psk() {
     );
     assert!(dbg.contains("***"));
 }
+
+#[test]
+fn per_ip_limit_defaults_unlimited_and_example_sets_a_cap() {
+    // Given: a minimal document without the key (existing installs)
+    let doc = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+        }
+    });
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    // Then: 0 = unlimited, i.e. no behaviour change for upgraded servers
+    assert_eq!(cfg.max_connections_per_ip, 0);
+
+    // And: the shipped example recommends a finite cap for new installs.
+    let raw = std::fs::read_to_string("../../configs/server.example.yaml")
+        .expect("example")
+        .replace("change-me-high-entropy", "test-psk-32-bytes-long-exactly!!");
+    let doc: serde_json::Value = serde_yaml::from_str(&raw).expect("yaml");
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    assert_eq!(cfg.max_connections_per_ip, 64);
+}
