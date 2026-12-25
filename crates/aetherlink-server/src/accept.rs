@@ -259,16 +259,17 @@ impl EstablishedSlot {
 
 impl Drop for EstablishedSlot {
     fn drop(&mut self) {
-        let (Some(map), Some(ip)) = (self.map.take(), self.ip.take()) else {
-            return;
-        };
-        if let Ok(mut counts) = map.lock() {
-            match counts.get_mut(&ip) {
-                Some(count) if *count > 1 => *count -= 1,
-                Some(_) => {
-                    counts.remove(&ip);
+        if let Some(map) = self.map.take() {
+            if let Some(ip) = self.ip.take() {
+                if let Ok(mut counts) = map.lock() {
+                    match counts.get_mut(&ip) {
+                        Some(count) if *count > 1 => *count -= 1,
+                        Some(_) => {
+                            counts.remove(&ip);
+                        }
+                        None => {}
+                    }
                 }
-                None => {}
             }
         }
     }
@@ -1373,10 +1374,9 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
         let _ = stream.get_ref().set_write_timeout(None);
         outcome
     };
-    // Held for the whole served life of this connection (released on drop);
-    // claimed at the handoff from the pending slot, in the arms below.
-    let mut established: Option<EstablishedSlot> = None;
-    let sess = match auth {
+    // The established slot is claimed at the handoff from the pending slot
+    // (tunnel arm below) and held for the connection's whole served life.
+    let (sess, _established) = match auth {
         Ok(s) => {
             debug_log("accept: auth ok, tunnel");
             // Reached a served path: stop counting this connection as a
@@ -1386,12 +1386,11 @@ pub fn serve_connection(sock: TcpStream, ctx: &ServerCtx, routes: &mut RouteTabl
             if let Some(slot) = pending.take() {
                 slot.release();
             }
-            established = claim_established(ctx, peer_ip);
-            if established.is_none() {
+            let Some(established) = claim_established(ctx, peer_ip) else {
                 debug_log("accept: per-IP connection cap reached, closing tunnel");
                 return Path::Closed;
-            }
-            s
+            };
+            (s, established)
         }
         Err(e) => {
             debug_log(&format!("accept: auth failed ({e}), static fallback"));
