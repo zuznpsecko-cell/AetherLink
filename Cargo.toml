@@ -40,7 +40,7 @@ rustls = { version = "0.23", features = ["std", "tls12"] }
 rustls-pemfile = "1.0"
 
 # Network
-smoltcp = { version = "0.10", features = ["std", "socket-tcp", "socket-udp", "socket-icmp", "proto-ipv4", "proto-ipv6"] }
+smoltcp = { version = "0.14", features = ["std", "socket-tcp", "socket-udp", "socket-icmp", "proto-ipv4", "proto-ipv6"] }
 socket2 = "0.5"
 ipnet = "2.8"
 
