@@ -37,20 +37,15 @@ public sealed class ClientSection
 
 public sealed class FullTunnelSection
 {
-    [YamlMember(Alias = "enabled")]
-    public bool Enabled { get; set; } = true;
-
+    // No `enabled`/`kill_switch`/`restore_on_exit` here: the core implements
+    // none of them in v1.5 and refuses non-default values (strict config),
+    // and the GUI has no controls for them. Omitting the keys on save
+    // selects the core defaults.
     [YamlMember(Alias = "mtu")]
     public int Mtu { get; set; } = 1400;
 
     [YamlMember(Alias = "dns_mode")]
     public string DnsMode { get; set; } = "tunnel";
-
-    [YamlMember(Alias = "kill_switch")]
-    public bool KillSwitch { get; set; } = false;
-
-    [YamlMember(Alias = "restore_on_exit")]
-    public bool RestoreOnExit { get; set; } = true;
 
     [YamlMember(Alias = "include_private_lan_direct")]
     public bool IncludePrivateLanDirect { get; set; } = true;

@@ -43,7 +43,7 @@ _Last Updated: 2026-12-22 (управление потоком на скачив
 | **Phase 14: Android** | 🔄 Partial | Rust side + Kotlin host done: Activity with named profiles (add/rename/delete/import-as-new/export, DEC-013 on `SharedPreferences`), app picker, foreground VpnService, `clientConnect` with `VpnService.protect()` → `establish()` → `clientAttachTun`, pump health polling; CI builds the APK and runs L1. Not yet run on a device (L2) |
 | **Phase 15: Deploy Scripts** | ✅ Done | install/uninstall from dist + example configs + checks |
 | **Phase 16: Final Integration** | 🔄 Partial | E2E over localhost green; live tunnel vs VPS on Windows proven; full live runbook (I6) pending |
-| **Phase 17: GUI endpoint profiles** | ✅ Done (code) | `client.endpoints` + mirror, 49/49 .NET tests, `check_gui_endpoints.ps1`; live switching matrix pending admin/VPS |
+| **Phase 17: GUI endpoint profiles** | ✅ Done (code) | `client.endpoints` + mirror, 128 .NET test cases, `check_gui_endpoints.ps1`; live switching matrix pending admin/VPS |
 | **Phase I: Assembly (VPN works)** | 🔄 Mostly done | OPEN frames, bind/serve loop, client `up` tail, FFI threads, E2E over localhost (I1–I5, I7) done; live tunnel vs VPS proven; full live checklist I6 (kill -9, DNS no-leak capture, domain-direct) pending |
 
 ## Detailed Status
@@ -100,7 +100,7 @@ _Last Updated: 2026-12-22 (управление потоком на скачив
 - [x] `cargo fmt --all --check` — was 38 hunks / 18 files, fixed by a formatting-only commit
 - [x] `cargo clippy --workspace --all-targets -- -D warnings` — was already clean (0 warnings)
 - [x] `cargo test --workspace` now runs **on Windows too** (was `--no-run`: compile only)
-- [x] `dotnet test` for the GUI suite in CI (49 passed) — never ran before
+- [x] `dotnet test` for the GUI suite in CI (128 passed) — never ran before
 - [x] Contract scripts (`check_thin_hosts`, `check_gui_endpoints`, `check_quickstart`)
 - [x] `cargo audit` — advisory (loud), blocking once the report is clean
 - [x] Android gate: `.so` for 3 ABIs (runner NDK), clippy for the Android target, Kotlin L1, APK artifact; `check_android_host.ps1`
@@ -193,7 +193,7 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 | aetherlink-ffi | 38 |
 | **Total** | **409** |
 
-.NET GUI suite: 49 tests (`dotnet test`, DEC-023).
+.NET GUI suite: 128 test cases (`dotnet test`, DEC-023).
 
 ## DoD Checklist (from AGENT_INSTRUCTIONS.md)
 
@@ -225,7 +225,7 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
    live verification on a real machine pending
 4. **Gradle JVM** — must run under Java 21 (Rider JBR); Gradle 8.10 refuses
    Java 25 from the new Studio bundle
-5. **Windows GUI endpoint acceptance** — 49/49 unit tests and gates green, but
+5. **Windows GUI endpoint acceptance** — 128/128 unit tests and gates green, but
    live `Down → Up` switching, stale-state restore after kill, and PSK-free
    logs were not exercised on real servers; requires admin + VPS credentials
    (`docs/WINDOWS_GUI.md` §Ручная приёмка)

@@ -63,9 +63,6 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     public partial string DnsMode { get; set; } = "tunnel";
 
-    [ObservableProperty]
-    public partial bool FullTunnel { get; set; } = true;
-
     // Built-in `ru` bypass preset (routing.presets): Russian names and
     // Russian-hosted addresses are routed direct, lazily, from DNS answers.
     [ObservableProperty]
@@ -739,7 +736,6 @@ public partial class MainViewModel : ViewModelBase
             }
 
             DnsMode = cfg.FullTunnel.DnsMode;
-            FullTunnel = cfg.FullTunnel.Enabled;
             RuPreset = cfg.Routing.Presets.Contains("ru");
             HotspotEnabled = cfg.Hotspot.Enabled;
             HotspotSsid = cfg.Hotspot.Ssid;
@@ -778,7 +774,6 @@ public partial class MainViewModel : ViewModelBase
         {
             _config.Client.Endpoints = _book.Items.ToList();
             _config.Client.ActiveEndpoint = SelectedEndpoint?.Name ?? "";
-            _config.FullTunnel.Enabled = FullTunnel;
             _config.FullTunnel.DnsMode = DnsMode;
             _config.Hotspot.Enabled = HotspotEnabled;
             _config.Hotspot.Ssid = HotspotSsid;
