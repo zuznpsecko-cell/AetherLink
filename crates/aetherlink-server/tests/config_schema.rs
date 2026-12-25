@@ -2,8 +2,11 @@
 
 #[test]
 fn server_example_parses() {
-    // Given: shipped server example
-    let raw = std::fs::read_to_string("../../configs/server.example.yaml").expect("example");
+    // Given: shipped server example (placeholder PSK swapped for a test
+    // secret -- the parser refuses the public placeholder itself now).
+    let raw = std::fs::read_to_string("../../configs/server.example.yaml")
+        .expect("example")
+        .replace("change-me-high-entropy", "test-psk-32-bytes-long-exactly!!");
     let doc: serde_json::Value = serde_yaml::from_str(&raw).expect("yaml");
     // When: validated → Then: accepted with canonical upstreams.
     let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
@@ -193,4 +196,99 @@ fn site_settings_parse_and_default_off() {
     });
     let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
     assert!(cfg.canonical_host.is_none());
+}
+
+#[test]
+fn unknown_server_keys_are_refused() {
+    // Given: a typo'd security knob and a key outside the server section
+    for doc in [
+        serde_json::json!({
+            "server": {
+                "listen": "0.0.0.0:443",
+                "psk": "test-psk-32-bytes-long-for-tests!!",
+                "local_static_root": ".",
+                "deny_privat": true,
+            }
+        }),
+        serde_json::json!({
+            "server": {
+                "listen": "0.0.0.0:443",
+                "psk": "test-psk-32-bytes-long-for-tests!!",
+                "local_static_root": ".",
+            },
+            "extra": true,
+        }),
+    ] {
+        // When: parsed
+        let result = aetherlink_server::config::ServerConfig::parse(&doc);
+        // Then: refused, naming the unknown key
+        assert!(result.is_err(), "must refuse unknown keys: {doc}");
+        assert!(
+            format!("{}", result.unwrap_err()).contains("unknown"),
+            "error must say unknown"
+        );
+    }
+}
+
+#[test]
+fn placeholder_psk_and_nonstring_list_entries_are_refused() {
+    // Given: the shipped placeholder secret
+    let doc = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "change-me-high-entropy",
+            "local_static_root": ".",
+        }
+    });
+    assert!(
+        aetherlink_server::config::ServerConfig::parse(&doc).is_err(),
+        "placeholder PSK must be refused"
+    );
+
+    // And: a non-string dns_upstream entry (used to vanish via filter_map,
+    // silently shrinking the upstream set).
+    let doc = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+            "dns_upstream": ["1.1.1.1:53", 42],
+        }
+    });
+    assert!(
+        aetherlink_server::config::ServerConfig::parse(&doc).is_err(),
+        "non-string upstream entry must be refused"
+    );
+
+    // And: a non-string blocked_domains entry (same silent-drop hole).
+    let doc = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+            "blocked_domains": ["bad.example", null],
+        }
+    });
+    assert!(
+        aetherlink_server::config::ServerConfig::parse(&doc).is_err(),
+        "non-string blocked_domains entry must be refused"
+    );
+}
+
+#[test]
+fn server_config_debug_never_prints_psk() {
+    // Given: a valid config
+    let doc = serde_json::json!({
+        "server": {
+            "listen": "0.0.0.0:443",
+            "psk": "test-psk-32-bytes-long-for-tests!!",
+            "local_static_root": ".",
+        }
+    });
+    let cfg = aetherlink_server::config::ServerConfig::parse(&doc).expect("valid");
+    // When: Debug-formatted
+    let dbg = format!("{cfg:?}");
+    // Then: the PSK is masked
+    assert!(!dbg.contains("test-psk-32-bytes"), "PSK leaked into Debug: {dbg}");
+    assert!(dbg.contains("***"));
 }

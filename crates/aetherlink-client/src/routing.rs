@@ -51,6 +51,18 @@ pub struct Rule {
 impl Rule {
     /// Parse one rule document (`{name, action, priority, when:{...}}`).
     pub fn from_doc(doc: &serde_json::Value) -> Result<Self> {
+        // Strict shape: an unknown key (typo'd `actoin`, a matcher written
+        // at rule level instead of under `when`) used to be ignored while
+        // the rule silently did something else -- or nothing.
+        if let Some(map) = doc.as_object() {
+            for key in map.keys() {
+                if !["name", "action", "priority", "when"].contains(&key.as_str()) {
+                    return Err(ClientError::RoutingError(format!(
+                        "unknown rule key '{key}'"
+                    )));
+                }
+            }
+        }
         let req = |field: &str| {
             doc.get(field)
                 .and_then(serde_json::Value::as_str)
@@ -73,6 +85,22 @@ impl Rule {
         let when = doc
             .get("when")
             .ok_or_else(|| ClientError::RoutingError("rule missing when".to_string()))?;
+        if let Some(map) = when.as_object() {
+            for key in map.keys() {
+                if !["cidr", "ip", "ip_range", "domain", "suffix"].contains(&key.as_str()) {
+                    return Err(ClientError::RoutingError(format!(
+                        "unknown rule.when key '{key}'"
+                    )));
+                }
+            }
+            if map.keys().filter(|k| {
+                ["cidr", "ip", "ip_range", "domain", "suffix"].contains(&k.as_str())
+            }).count() > 1 {
+                return Err(ClientError::RoutingError(
+                    "rule.when must contain exactly one matcher".to_string(),
+                ));
+            }
+        }
         let matcher = if let Some(cidr) = when.get("cidr").and_then(serde_json::Value::as_str) {
             let (base, prefix) = cidr
                 .split_once('/')

@@ -5,9 +5,56 @@
 //! session, route/DNS application) land in the platform task; until then
 //! `open` fails gracefully with a privilege error instead of panicking.
 
+use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+/// Persist `raw` so a crash mid-write can never leave a torn file behind:
+/// write a sibling temp file, fsync it, then rename over the target (and
+/// fsync the directory on Unix so the rename itself is durable).
+///
+/// This file is the crash-recovery journal: exactly the file that must
+/// survive power loss, so a plain `fs::write` (truncate-then-write) was
+/// the worst possible choice -- a torn write read back as corrupt JSON
+/// and `force_cleanup` had nothing left to replay.
+fn write_atomic(path: &Path, raw: &str) -> Result<()> {
+    // Unique temp name per call (pid + sequence): two threads journaling the
+    // same path must never write into one shared temp file.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = path.to_path_buf();
+    tmp.set_extension(format!("tmp{}-{seq}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(raw.as_bytes())?;
+            f.sync_all()?;
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            // Windows can transiently refuse replacing the destination while
+            // a scanner/indexer holds it; one remove + retry keeps the save
+            // alive instead of failing the whole bring-up. The synced temp
+            // is already the complete new journal at this point.
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path)?;
+        }
+        #[cfg(unix)]
+        {
+            if let Some(parent) = path.parent() {
+                if let Ok(dir) = std::fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(NetstackError::Io)
+}
 
 use crate::{NetstackError, Result};
 
@@ -72,12 +119,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Persist to the state file (pretty JSON).
+    /// Persist to the state file (pretty JSON, atomically: see
+    /// [`write_atomic`]).
     pub fn save(&self, path: &Path) -> Result<()> {
         let raw = serde_json::to_string_pretty(self)
             .map_err(|e| NetstackError::TunError(format!("snapshot encode: {e}")))?;
-        std::fs::write(path, raw).map_err(NetstackError::Io)?;
-        Ok(())
+        write_atomic(path, &raw)
     }
 
     /// Load a persisted snapshot.
@@ -176,12 +223,12 @@ pub struct UpState {
 }
 
 impl UpState {
-    /// Persist to the state file (pretty JSON).
+    /// Persist to the state file (pretty JSON, atomically: see
+    /// [`write_atomic`]).
     pub fn save(&self, path: &Path) -> Result<()> {
         let raw = serde_json::to_string_pretty(self)
             .map_err(|e| NetstackError::TunError(format!("state encode: {e}")))?;
-        std::fs::write(path, raw).map_err(NetstackError::Io)?;
-        Ok(())
+        write_atomic(path, &raw)
     }
 
     /// Load persisted state.

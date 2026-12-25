@@ -93,7 +93,7 @@ pub fn route_add_via_dev_args(dest: &str, via: &str, dev: &str) -> Vec<String> {
 }
 
 /// `ip route del {dest} via {via}` argv.
-fn route_del_args(dest: &str, via: &str) -> Vec<String> {
+pub(crate) fn route_del_args(dest: &str, via: &str) -> Vec<String> {
     strings(&["route", "del", dest, "via", via])
 }
 

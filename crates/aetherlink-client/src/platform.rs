@@ -265,13 +265,37 @@ fn background_command(prog: &str) -> std::process::Command {
     command
 }
 
+/// Render command args for the debug log with secrets masked: the argument
+/// after a `password` token (nmcli hotspot creation) and any `key=value`
+/// whose key looks secret. Debug logs get pasted into bug reports, so the
+/// WPA password must never reach one via the `run:` trace.
+fn redacted_args(args: &[String]) -> String {
+    let mut out = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
+        let prev_is_secret_key = i > 0
+            && (args[i - 1].eq_ignore_ascii_case("password")
+                || args[i - 1].eq_ignore_ascii_case("psk"));
+        let inline_secret = arg
+            .split_once('=')
+            .is_some_and(|(k, _)| {
+                k.eq_ignore_ascii_case("password") || k.eq_ignore_ascii_case("psk")
+            });
+        if prev_is_secret_key || inline_secret {
+            out.push("***".to_string());
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out.join(" ")
+}
+
 /// Run a background command and trace its launch/finish.
 ///
 /// Every child process goes through this helper, so a debug log's `run:`
 /// lines are an exact process count for the baseline measurement (the
 /// `route`/`ipconfig` readers bypassed `run` before).
 pub(crate) fn run_output(prog: &str, args: &[String]) -> Result<std::process::Output> {
-    aetherlink_netstack::debug_log(&format!("run: {prog} {}", args.join(" ")));
+    aetherlink_netstack::debug_log(&format!("run: {prog} {}", redacted_args(args)));
     let started = std::time::Instant::now();
     let out = background_command(prog)
         .args(args)
@@ -340,21 +364,34 @@ pub(crate) fn add_runtime_direct(
         let args = windows::route_add_args(&dest, &via.to_string())?;
         tolerate_exists(run("route", &args), &format!("split {dest}"))?;
     }
-    match UpState::load(state_path) {
-        Ok(mut state) => {
-            let entry = AppliedChange::DirectRoute(dest);
-            if !state.applied.contains(&entry) {
-                state.applied.push(entry);
-                state.save(state_path).map_err(ClientError::from)?;
-            }
+    // Journal before reporting success: a direct route that `down` cannot
+    // replay would outlive the tunnel and keep bypassing it for this IP.
+    // If the journal is unreadable/unwritable, roll the just-added route
+    // back and fail -- the caller (DNS split) then keeps the traffic
+    // tunnelled instead of leaking it direct behind a missing journal.
+    let journaled = (|| -> Result<()> {
+        let mut state = UpState::load(state_path).map_err(|e| {
+            ClientError::PlatformError(format!(
+                "dns-split: state journal unreadable ({e}); refusing unjournaled direct route for {dest}"
+            ))
+        })?;
+        let entry = AppliedChange::DirectRoute(dest.clone());
+        if !state.applied.contains(&entry) {
+            state.applied.push(entry);
+            state.save(state_path).map_err(ClientError::from)?;
         }
-        Err(e) => {
-            // The route is live but not replayable; never fail the DNS path
-            // for a missing journal, just make the degradation visible.
-            aetherlink_netstack::debug_log(&format!(
-                "dns-split: no state file to journal {ip}/32: {e}"
-            ));
+        Ok(())
+    })();
+    if let Err(e) = journaled {
+        aetherlink_netstack::debug_log(&format!(
+            "dns-split: journaling {ip}/32 failed ({e}); rolling the route back"
+        ));
+        if cfg!(target_os = "linux") {
+            let _ = run("ip", &linux::route_del_args(&dest, &via.to_string()));
+        } else if let Ok(args) = windows::route_delete_args(&dest, &via.to_string()) {
+            let _ = run("route", &args);
         }
+        return Err(e);
     }
     Ok(())
 }
@@ -535,7 +572,10 @@ impl Platform for RealPlatform {
             ));
         }
         let args = windows::ipv6_block_args();
-        aetherlink_netstack::debug_log(&format!("run: powershell.exe {}", args.join(" ")));
+        aetherlink_netstack::debug_log(&format!(
+            "run: powershell.exe {}",
+            redacted_args(&args)
+        ));
         let child = background_command("powershell.exe")
             .args(&args)
             .stdout(std::process::Stdio::piped())
@@ -1281,5 +1321,39 @@ exit 7"#;
         assert_eq!(output.status.code(), Some(7));
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
         assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic"));
+    }
+}
+
+#[cfg(test)]
+mod redacted_args_tests {
+    use super::redacted_args;
+
+    #[test]
+    fn secrets_are_masked_in_the_debug_trace() {
+        // nmcli hotspot creation passes the WPA password after `password`.
+        let args: Vec<String> = [
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            "aetherlink-hotspot",
+            "ssid",
+            "MyNet",
+            "mode",
+            "ap",
+            "password",
+            "super-secret-wifi",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let shown = redacted_args(&args);
+        assert!(!shown.contains("super-secret-wifi"), "leaked: {shown}");
+        assert!(shown.contains("ssid MyNet"), "plain args stay readable: {shown}");
+
+        // Inline key=value secrets are masked too.
+        let inline = redacted_args(&["--psk=inline-secret".to_string()]);
+        assert!(!inline.contains("inline-secret"), "leaked: {inline}");
     }
 }

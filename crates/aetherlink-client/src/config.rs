@@ -4,11 +4,87 @@
 //! typed value and never re-validates.
 
 use crate::android_plan::{validate_split, AndroidSplit, SplitMode};
-use crate::routing::Ruleset;
+use crate::routing::{Action, Ruleset};
 use crate::{ClientError, Result};
 
+/// Keys the core accepts in the `client:` section. Anything else is an
+/// error (see [`reject_unknown_keys`]): a typo must never silently fall
+/// back to a default, least of all for flags that look protective.
+/// `endpoints`/`active_endpoint` are host-only (Windows GUI) and ignored
+/// here; `wintun_dll_path` is read by the .NET hosts, preserved verbatim.
+const CLIENT_KEYS: &[&str] = &[
+    "server_addr",
+    "outer_sni",
+    "psk",
+    "pad_multiple",
+    "keepalive_s",
+    "dns_mode",
+    "wintun_dll_path",
+    "active_endpoint",
+    "endpoints",
+    "tls",
+    "android",
+    "full_tunnel",
+    "routing",
+    "hotspot",
+];
+
+/// Keys accepted in the `full_tunnel:` section.
+const FULL_TUNNEL_KEYS: &[&str] = &[
+    "enabled",
+    "mtu",
+    "dns_mode",
+    "kill_switch",
+    "restore_on_exit",
+    "include_private_lan_direct",
+    "reuse_adapter",
+];
+
+/// Reject any key outside `allowed` in a table section.
+///
+/// Manual `Value` parsing used to ignore unknown keys, so a typo (or a
+/// key written into the wrong section) silently changed nothing while
+/// looking configured. Fail at the boundary instead, naming the key.
+fn reject_unknown_keys(
+    doc: &serde_json::Value,
+    allowed: &[&str],
+    section: &str,
+) -> Result<()> {
+    let Some(map) = doc.as_object() else {
+        return Err(ClientError::ConfigError(format!(
+            "{section} must be a table"
+        )));
+    };
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(ClientError::ConfigError(format!(
+                "unknown {section} key '{key}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Boolean section field, strict: a present non-boolean is an error, not
+/// the default (the old lenient read treated `"yes"` as absent).
+fn section_bool(
+    section: Option<&serde_json::Value>,
+    key: &str,
+    def: bool,
+    section_name: &str,
+) -> Result<bool> {
+    match section.and_then(|s| s.get(key)) {
+        None => Ok(def),
+        Some(v) => v.as_bool().ok_or_else(|| {
+            ClientError::ConfigError(format!("{section_name}.{key} must be a boolean"))
+        }),
+    }
+}
+
 /// Validated client configuration.
-#[derive(Debug, Clone)]
+///
+/// `Debug` is manual: the derived form printed the PSK.
+#[derive(Clone)]
 pub struct ClientConfig {
     /// `host:port` of the server.
     pub server_addr: String,
@@ -22,9 +98,12 @@ pub struct ClientConfig {
     pub keepalive_s: u64,
     /// TUN MTU.
     pub mtu: u32,
-    /// Kill-switch (complex behavior lands in the platform task).
+    /// Kill-switch. Not enforced by the core in v1.5: parsing accepts only
+    /// `false` and refuses `true` loudly instead of silently running
+    /// without the protection the user asked for.
     pub kill_switch: bool,
-    /// Restore network on exit.
+    /// Restore network on exit. `down` always restores in v1.5, so parsing
+    /// accepts only `true` and refuses `false` loudly.
     pub restore_on_exit: bool,
     /// RFC1918 direct without explicit rules.
     pub include_private_lan_direct: bool,
@@ -52,12 +131,42 @@ pub struct ClientConfig {
     pub hotspot: HotspotConfig,
 }
 
+/// Manual `Debug`: the PSK and the inline CA are never printed (the CA's
+/// presence is reported, not its contents). A `{:?}` of the whole config
+/// must be safe to paste into a bug report.
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("server_addr", &self.server_addr)
+            .field("outer_sni", &self.outer_sni)
+            .field("psk", &"***")
+            .field("pad_multiple", &self.pad_multiple)
+            .field("keepalive_s", &self.keepalive_s)
+            .field("mtu", &self.mtu)
+            .field("kill_switch", &self.kill_switch)
+            .field("restore_on_exit", &self.restore_on_exit)
+            .field(
+                "include_private_lan_direct",
+                &self.include_private_lan_direct,
+            )
+            .field("dns_mode", &self.dns_mode)
+            .field("rules", &self.rules)
+            .field("ru_preset", &self.ru_preset)
+            .field("tls_ca_pem", &self.tls_ca_pem.is_some())
+            .field("android_split", &self.android_split)
+            .field("android_lan_direct", &self.android_lan_direct)
+            .field("reuse_adapter", &self.reuse_adapter)
+            .field("hotspot", &self.hotspot)
+            .finish()
+    }
+}
+
 /// WiFi hotspot: share tunnelled traffic over a local access point.
 ///
 /// Applied by `RealPlatform::hotspot_up` on Linux (NetworkManager + NAT
 /// into the TUN); other platforms reject `enabled` at bring-up. Validated
 /// here so a bad SSID/password fails at config load, not mid-connect.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HotspotConfig {
     /// Start the hotspot together with the tunnel.
     pub enabled: bool,
@@ -67,6 +176,18 @@ pub struct HotspotConfig {
     pub password: String,
     /// WiFi interface name; empty = first NetworkManager WiFi device.
     pub iface: String,
+}
+
+/// Manual `Debug`: the WPA2 password is never printed.
+impl std::fmt::Debug for HotspotConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HotspotConfig")
+            .field("enabled", &self.enabled)
+            .field("ssid", &self.ssid)
+            .field("password", &"***")
+            .field("iface", &self.iface)
+            .finish()
+    }
 }
 
 impl Default for HotspotConfig {
@@ -114,6 +235,15 @@ impl ClientConfig {
     /// Accepts both the §8 nested shape (`{client: {...}}`) and a flat
     /// table (FFI callers passing pre-extracted sections).
     pub fn parse(root: &serde_json::Value) -> Result<Self> {
+        // Nested shape only: flat FFI documents carry their keys at the
+        // top level and are validated as the client section itself.
+        if root.get("client").is_some() {
+            reject_unknown_keys(
+                root,
+                &["client", "full_tunnel", "routing", "hotspot"],
+                "root",
+            )?;
+        }
         let inner = root.get("client").unwrap_or(root);
         // Section inheritance: file-level `full_tunnel`/`routing` apply when
         // the `client:` section does not define them (the shipped example
@@ -133,6 +263,8 @@ impl ClientConfig {
 
     /// Parse + validate a flat client config table.
     pub fn parse_flat(doc: &serde_json::Value) -> Result<Self> {
+        reject_unknown_keys(doc, CLIENT_KEYS, "client")?;
+        validate_endpoints(doc)?;
         let server_addr = required_str(doc, "server_addr")?;
         let (host, _port) = parse_port(&server_addr)?;
         let psk = required_str(doc, "psk")?;
@@ -143,14 +275,12 @@ impl ClientConfig {
                 aetherlink_crypto::MIN_PSK_LEN
             )));
         }
-        let dns_mode = doc
-            .get("dns_mode")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("tunnel")
-            .to_string();
-        if dns_mode != "tunnel" {
+        if aetherlink_crypto::is_placeholder_psk(&psk) {
             return Err(ClientError::ConfigError(
-                "dns_mode must be tunnel (v1.5 only supports tunnel)".to_string(),
+                "psk is the shipped example placeholder; generate a unique \
+                 secret (e.g. 32 random bytes, base64) -- refusing to start \
+                 with a public known secret"
+                    .to_string(),
             ));
         }
         let outer_sni = doc
@@ -167,6 +297,11 @@ impl ClientConfig {
                 "pad_multiple must be > 0".to_string(),
             ));
         }
+        if pad_multiple > 65536 {
+            return Err(ClientError::ConfigError(
+                "pad_multiple must be <= 65536".to_string(),
+            ));
+        }
         // Idle PING interval; the client drops a transport whose (echoing)
         // server stays silent for 3 intervals after one. 0 would busy-loop.
         let keepalive_s = doc
@@ -179,18 +314,117 @@ impl ClientConfig {
             ));
         }
         let full = doc.get("full_tunnel");
-        let get_bool = |obj: Option<&serde_json::Value>, key: &str, def: bool| {
-            obj.and_then(|o| o.get(key))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(def)
+        if let Some(section) = full {
+            reject_unknown_keys(section, FULL_TUNNEL_KEYS, "full_tunnel")?;
+        }
+        // Options the core accepts in the file but (in v1.5) cannot honour
+        // must fail loudly instead of being silently ignored: a user who
+        // set them believes the protection exists.
+        if !section_bool(full, "enabled", true, "full_tunnel")? {
+            return Err(ClientError::ConfigError(
+                "full_tunnel.enabled=false is not supported: the v1.5 client \
+                 is always a full tunnel; set enabled=true or remove the key"
+                    .to_string(),
+            ));
+        }
+        let kill_switch = section_bool(full, "kill_switch", false, "full_tunnel")?;
+        if kill_switch {
+            return Err(ClientError::ConfigError(
+                "full_tunnel.kill_switch=true is not supported in v1.5: the \
+                 core does not enforce a kill-switch yet; refusing to start \
+                 rather than running without it -- set kill_switch=false"
+                    .to_string(),
+            ));
+        }
+        let restore_on_exit = section_bool(full, "restore_on_exit", true, "full_tunnel")?;
+        if !restore_on_exit {
+            return Err(ClientError::ConfigError(
+                "full_tunnel.restore_on_exit=false is not supported in v1.5: \
+                 down always restores routes/DNS; set restore_on_exit=true \
+                 or remove the key"
+                    .to_string(),
+            ));
+        }
+        // `dns_mode` historically lives in two places: the shipped example
+        // and the Windows GUI write `full_tunnel.dns_mode`, FFI documents
+        // use `client.dns_mode`. Accept either, but reject a conflict and
+        // any non-"tunnel" value (previously the full_tunnel copy was
+        // silently ignored and the client-level default won).
+        let dns_at = |value: Option<&serde_json::Value>, where_: &str| -> Result<Option<String>> {
+            match value {
+                None => Ok(None),
+                Some(v) => v.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+                    ClientError::ConfigError(format!("{where_}.dns_mode must be a string"))
+                }),
+            }
         };
-        let mtu = full
-            .and_then(|o| o.get("mtu"))
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(1400) as u32;
-        let mut rules =
-            Ruleset::with_private_lan_direct(get_bool(full, "include_private_lan_direct", true));
+        let dns_client = dns_at(doc.get("dns_mode"), "client")?;
+        let dns_full = dns_at(
+            full.and_then(|f| f.get("dns_mode")),
+            "full_tunnel",
+        )?;
+        if let (Some(a), Some(b)) = (&dns_client, &dns_full) {
+            if a != b {
+                return Err(ClientError::ConfigError(format!(
+                    "conflicting dns_mode: client.dns_mode={a:?} vs full_tunnel.dns_mode={b:?}"
+                )));
+            }
+        }
+        let dns_mode = dns_client.or(dns_full).unwrap_or_else(|| "tunnel".to_string());
+        if dns_mode != "tunnel" {
+            return Err(ClientError::ConfigError(
+                "dns_mode must be tunnel (v1.5 only supports tunnel)".to_string(),
+            ));
+        }
+        // MTU range matches the netstack TUN validation, but is checked
+        // here at the boundary -- a bad value used to fail deep into bring-up.
+        let mtu = match full.and_then(|f| f.get("mtu")) {
+            None => 1400,
+            Some(v) => {
+                let n = v.as_u64().ok_or_else(|| {
+                    ClientError::ConfigError(
+                        "full_tunnel.mtu must be an integer in 1280..=9000".to_string(),
+                    )
+                })?;
+                if !(1280..=9000).contains(&n) {
+                    return Err(ClientError::ConfigError(format!(
+                        "full_tunnel.mtu must be 1280..=9000, got {n}"
+                    )));
+                }
+                n as u32
+            }
+        };
+        let include_private_lan_direct =
+            section_bool(full, "include_private_lan_direct", true, "full_tunnel")?;
+        let reuse_adapter = section_bool(full, "reuse_adapter", false, "full_tunnel")?;
+        let mut rules = Ruleset::with_private_lan_direct(include_private_lan_direct);
         let routing = doc.get("routing");
+        if let Some(section) = routing {
+            reject_unknown_keys(
+                section,
+                &["default_action", "presets", "rules"],
+                "routing",
+            )?;
+        }
+        // `routing.default_action` was written by the GUI/example but never
+        // read (the ruleset hardcoded `tunnel`). Honour it now.
+        rules.default_action = match routing.and_then(|r| r.get("default_action")) {
+            None => Action::Tunnel,
+            Some(v) => match v.as_str() {
+                Some("tunnel") => Action::Tunnel,
+                Some("direct") => Action::Direct,
+                Some(other) => {
+                    return Err(ClientError::ConfigError(format!(
+                        "routing.default_action must be tunnel|direct, got {other:?}"
+                    )));
+                }
+                None => {
+                    return Err(ClientError::ConfigError(
+                        "routing.default_action must be a string".to_string(),
+                    ));
+                }
+            },
+        };
         if let Some(rule_docs) = routing
             .and_then(|r| r.get("rules"))
             .and_then(serde_json::Value::as_array)
@@ -209,8 +443,8 @@ impl ClientConfig {
             pad_multiple,
             keepalive_s,
             mtu,
-            kill_switch: get_bool(full, "kill_switch", false),
-            restore_on_exit: get_bool(full, "restore_on_exit", true),
+            kill_switch,
+            restore_on_exit,
             include_private_lan_direct: rules.include_private_lan_direct,
             dns_mode,
             tls_ca_pem: parse_tls_ca(doc.get("tls"))?,
@@ -218,7 +452,7 @@ impl ClientConfig {
             android_lan_direct: android.1,
             rules,
             ru_preset,
-            reuse_adapter: get_bool(full, "reuse_adapter", false),
+            reuse_adapter,
             hotspot,
         })
     }
@@ -230,6 +464,7 @@ fn parse_hotspot(section: Option<&serde_json::Value>) -> Result<HotspotConfig> {
     let Some(section) = section else {
         return Ok(HotspotConfig::default());
     };
+    reject_unknown_keys(section, &["enabled", "ssid", "password", "iface"], "hotspot")?;
     if section.get("enabled").is_some_and(|v| !v.is_boolean()) {
         let msg = "hotspot.enabled must be a boolean".to_string();
         return Err(ClientError::ConfigError(msg));
@@ -278,6 +513,28 @@ fn parse_hotspot(section: Option<&serde_json::Value>) -> Result<HotspotConfig> {
     })
 }
 
+/// `client.endpoints`: host-only GUI state (the core reads the mirrored
+/// active profile). Ignored semantically, but its shape is validated so a
+/// malformed list fails here instead of being silently dropped.
+fn validate_endpoints(doc: &serde_json::Value) -> Result<()> {
+    let Some(rows) = doc.get("endpoints") else {
+        return Ok(());
+    };
+    let Some(rows) = rows.as_array() else {
+        return Err(ClientError::ConfigError(
+            "client.endpoints must be an array".to_string(),
+        ));
+    };
+    for row in rows {
+        reject_unknown_keys(
+            row,
+            &["name", "server_addr", "outer_sni", "psk", "ca_pem"],
+            "client.endpoints[]",
+        )?;
+    }
+    Ok(())
+}
+
 /// `routing.presets`: built-in bypass sets, validated by name.
 fn parse_presets(routing: Option<&serde_json::Value>) -> Result<bool> {
     let Some(presets) = routing.and_then(|r| r.get("presets")) else {
@@ -307,6 +564,9 @@ fn parse_presets(routing: Option<&serde_json::Value>) -> Result<bool> {
 
 /// Optional `client.tls.ca_pem`: validated as PEM, kept verbatim.
 fn parse_tls_ca(tls: Option<&serde_json::Value>) -> Result<Option<String>> {
+    if let Some(section) = tls {
+        reject_unknown_keys(section, &["ca_pem"], "client.tls")?;
+    }
     let Some(pem) = tls.and_then(|section| section.get("ca_pem")) else {
         return Ok(None);
     };
@@ -330,8 +590,19 @@ fn parse_android(
     let Some(section) = android else {
         return Ok((AndroidSplit::default(), default_lan_direct));
     };
+    reject_unknown_keys(
+        section,
+        &["split", "use_full_tunnel_lan_direct"],
+        "android",
+    )?;
     let split = match section.get("split") {
         Some(split) if !split.is_null() => {
+            if !split.is_object() {
+                return Err(ClientError::ConfigError(
+                    "android.split must be a table".to_string(),
+                ));
+            }
+            reject_unknown_keys(split, &["mode", "apps", "subnets"], "android.split")?;
             let mode = match split
                 .get("mode")
                 .and_then(serde_json::Value::as_str)

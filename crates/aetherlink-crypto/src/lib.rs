@@ -75,6 +75,30 @@ pub const HKDF_RX_LABEL: &[u8] = b"rx";
 /// guessing, so short human-chosen keys are refused outright.
 pub const MIN_PSK_LEN: usize = 16;
 
+/// Placeholder PSKs shipped in the example configs (and their obvious
+/// variants). They satisfy the length floor but are public knowledge, so a
+/// config still carrying one must be refused at parse time rather than
+/// started with a known secret. Compared case-insensitively, trimmed;
+/// the value itself never appears in an error.
+#[must_use]
+pub fn is_placeholder_psk(psk: &str) -> bool {
+    let lower = psk.trim().to_ascii_lowercase();
+    const EXACT: [&str; 8] = [
+        "change-me",
+        "change-me-high-entropy",
+        "changeme",
+        "change_me",
+        "replace-me",
+        "replace-with-a-real-psk",
+        "your-psk-here",
+        "example-psk",
+    ];
+    EXACT.contains(&lower.as_str())
+        || lower.starts_with("change-me")
+        || lower.starts_with("replace-with")
+        || lower.starts_with("replace_me")
+}
+
 /// Default nonce replay cache TTL (5 minutes)
 pub const DEFAULT_NONCE_TTL_SECS: u64 = 300;
 
