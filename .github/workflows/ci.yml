@@ -75,6 +75,13 @@ jobs:
       - name: Server config installer regression tests
         run: bash deploy/linux/tests/install-server-config.sh
 
+      - name: Cascade pair provisioning regression tests (offline)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml
+          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s deploy/linux/tests -p 'test_cascade_pair.py' -v
+          bash -n deploy/linux/install-remote.sh
+
       - name: Deploy scripts ship the fallback site
         # install*.sh / update*.sh must copy the whole deploy/linux/fallback
         # directory into the served root; copying only index.html, or nothing,

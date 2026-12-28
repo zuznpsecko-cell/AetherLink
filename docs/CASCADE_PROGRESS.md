@@ -134,6 +134,10 @@ cargo test --locked -p aetherlink-server \
     (artifact ID `18059267157`, 9 809 301 байт);
   - `contracts-and-audit` — success: thin-host/endpoint contracts и
     `cargo audit`.
+- Автоматизация подготовки двух VPS: `deploy/linux/install-cascade-pair.py`
+  (B затем A, SSH, раздельные PSK, проверка B TLS перед включением A,
+  восстановление конфигурации A при ошибке); offline unit-тесты находятся в
+  `deploy/linux/tests/test_cascade_pair.py`. Это **не** заменяет live-проверку.
 - Живая проверка с двумя VPS и сетевым capture (публичный egress A/B,
   `.ru` на зарубежном IP, `.com` на RU IP, shared IP, TCP/UDP/DNS, отказ B,
   рестарт A/B, multi-client) — **PENDING**: VPS и прав для неё нет.

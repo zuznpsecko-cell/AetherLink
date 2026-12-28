@@ -18,6 +18,17 @@ PREFIX="/opt/aetherlink"
 STATE_DIR="/var/lib/aetherlink"
 DOMAIN="${DOMAIN:-}"
 CF_TOKEN="${CLOUDFLARE_API_TOKEN:-}"
+# The pair orchestrator pins the exact deployed version on both nodes. Unset
+# variables preserve the historic origin/main behaviour for standalone installs.
+SOURCE_BRANCH="${SOURCE_BRANCH:-}"
+SOURCE_COMMIT="${SOURCE_COMMIT:-}"
+PRINT_CLIENT_CONFIG="${PRINT_CLIENT_CONFIG:-1}"
+if [ -n "$SOURCE_BRANCH" ] || [ -n "$SOURCE_COMMIT" ]; then
+  [[ "$SOURCE_BRANCH" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ &&
+     "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "Set both SOURCE_BRANCH and full 40-hex SOURCE_COMMIT." >&2; exit 2;
+  }
+fi
 ASSUME_YES=0
 if [ "${1:-}" = "--yes" ] || [ "${1:-}" = "-y" ]; then
   ASSUME_YES=1
@@ -67,7 +78,7 @@ fi
 echo "==> [1/8] Base dependencies..."
 apt update
 apt install -y --no-install-recommends git curl build-essential openssl ca-certificates \
-  lsb-release wget ufw
+  lsb-release wget ufw python3-yaml
 
 echo "==> [2/8] Rust toolchain..."
 if ! command -v cargo >/dev/null 2>&1; then
@@ -87,11 +98,31 @@ fi
 
 echo "==> [4/8] Sources..."
 if [ -d "$WORK/.git" ]; then
-  git -C "$WORK" fetch --quiet origin
-  git -C "$WORK" reset --quiet --hard origin/main
+  [ "$(git -C "$WORK" remote get-url origin)" = "$REPO" ] || {
+    echo "Existing WORK has a different origin; choose another WORK directory." >&2; exit 2;
+  }
+  if [ -n "$SOURCE_BRANCH" ]; then
+    git -C "$WORK" fetch --quiet --depth 1 origin "refs/heads/$SOURCE_BRANCH"
+    [ "$(git -C "$WORK" rev-parse FETCH_HEAD)" = "$SOURCE_COMMIT" ] || {
+      echo "Remote branch moved: requested commit unavailable at its tip." >&2; exit 2;
+    }
+    git -C "$WORK" reset --quiet --hard FETCH_HEAD
+  else
+    git -C "$WORK" fetch --quiet origin
+    git -C "$WORK" reset --quiet --hard origin/main
+  fi
 else
-  rm -rf "$WORK"
-  git clone --quiet --depth 1 "$REPO" "$WORK"
+  [ ! -e "$WORK" ] || {
+    echo "WORK exists but is not a checkout; choose another WORK directory." >&2; exit 2;
+  }
+  if [ -n "$SOURCE_BRANCH" ]; then
+    git clone --quiet --depth 1 --branch "$SOURCE_BRANCH" "$REPO" "$WORK"
+    [ "$(git -C "$WORK" rev-parse HEAD)" = "$SOURCE_COMMIT" ] || {
+      echo "Remote branch moved: requested commit unavailable at its tip." >&2; exit 2;
+    }
+  else
+    git clone --quiet --depth 1 "$REPO" "$WORK"
+  fi
 fi
 cd "$WORK"
 
@@ -232,9 +263,10 @@ systemctl is-active --quiet aetherlink-server || {
   exit 1
 }
 
-STORED_PSK="$(sed -n 's/^\s*psk:\s*"\(.*\)"/\1/p' "$PREFIX/server.yaml" | head -n 1)"
-SNI="${DOMAIN:-$IP}"
-cat <<EOF
+if [ "$PRINT_CLIENT_CONFIG" = 1 ]; then
+  STORED_PSK="$(sed -n 's/^\s*psk:\s*"\(.*\)"/\1/p' "$PREFIX/server.yaml" | head -n 1)"
+  SNI="${DOMAIN:-$IP}"
+  cat <<EOF
 
 ================ AetherLink installed ================
 Server : $IP:443 (systemd: aetherlink-server, active)
@@ -246,3 +278,6 @@ Client config (client.yaml):
 NOTE: $CERT_NOTE
 ======================================================
 EOF
+else
+  echo "Server active; client PSK kept on the host in $PREFIX/server.yaml."
+fi

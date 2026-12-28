@@ -49,7 +49,8 @@ server:
     upstream_domains: []
 ```
 
-See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` for the operator
+See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` (including the
+`deploy/linux/install-cascade-pair.py` two-VPS installer) for the operator
 notes. In split mode A's blocklist is enforced before path selection and
 virtual DNS (`10.255.0.1:53`) is forwarded through B (including RU names), so
 DNS egress is B, not A. The client must keep full tunnel/DNS as usual, point
