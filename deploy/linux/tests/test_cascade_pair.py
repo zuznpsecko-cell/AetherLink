@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Offline regression tests for the two-node installer (no root, SSH or VPS)."""
 import importlib.util
+import json
 import pathlib
 import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -13,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("cascade_node", ROOT / "deploy/linux/cascade-node.py")
 node = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(node)
-CONTROLLER_SPEC = importlib.util.spec_from_file_location("cascade_pair", ROOT / "deploy/linux/install-cascade-pair.py")
+CONTROLLER_SPEC = importlib.util.spec_from_file_location("cascade_deploy_common", ROOT / "deploy/linux/cascade_deploy_common.py")
 controller = importlib.util.module_from_spec(CONTROLLER_SPEC)
 CONTROLLER_SPEC.loader.exec_module(controller)
 
@@ -96,6 +99,74 @@ class ControllerTests(unittest.TestCase):
              mock.patch.object(controller.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
             with self.assertRaisesRegex(ValueError, "origin branch"):
                 controller.pinned_source()
+
+    def test_a_refuses_mismatched_b_commit_before_installing(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            spec = importlib.util.spec_from_file_location("install_a", ROOT / "deploy/linux/install-cascade-a.py")
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+        args = SimpleNamespace(a_address="203.0.113.10", a_sni=None,
+                               a_ssh="ubuntu@203.0.113.10", bundle="secret.json", configure_only=False)
+        upstream = {"server_addr": "203.0.113.20:443", "outer_sni": "203.0.113.20",
+                    "psk": "outbound-secret-1234567890"}
+        with mock.patch.object(controller, "read_bundle", return_value={"source_commit": "b" * 40, "upstream": upstream}), \
+             mock.patch.object(controller, "pinned_source", return_value=("arena/example", "a" * 40)), \
+             mock.patch.object(controller, "install") as install:
+            with self.assertRaisesRegex(ValueError, "same checkout"):
+                installer.deploy(args)
+            install.assert_not_called()
+
+    def test_separate_b_then_a_use_ip_sni_without_exposing_psk_in_command(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            def load(filename, name):
+                spec = importlib.util.spec_from_file_location(name, ROOT / "deploy/linux" / filename)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+            install_b = load("install-cascade-b.py", "install_b")
+            install_a = load("install-cascade-a.py", "install_a")
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "handoff.cascade-b.json"
+            upstream = {"server_addr": "203.0.113.20:443", "outer_sni": "203.0.113.20",
+                        "psk": "outbound-secret-1234567890", "ca_pem": "-----BEGIN CERTIFICATE-----\nabc\n"}
+            with mock.patch.object(controller, "pinned_source", return_value=("arena/example", "a" * 40)), \
+                 mock.patch.object(controller, "install"), \
+                 mock.patch.object(controller, "upload", return_value="/tmp/helper"), \
+                 mock.patch.object(controller, "cleanup"), \
+                 mock.patch.object(controller, "remote", return_value=json.dumps(upstream)) as b_remote:
+                install_b.deploy(SimpleNamespace(b_address="203.0.113.20", b_sni=None,
+                    b_ssh="ubuntu@203.0.113.20", bundle=str(path), configure_only=False))
+                self.assertIn("--sni 203.0.113.20", b_remote.call_args.args[1])
+            self.assertEqual(controller.read_bundle(path)["source_commit"], "a" * 40)
+            with mock.patch.object(controller, "pinned_source", return_value=("arena/example", "a" * 40)), \
+                 mock.patch.object(controller, "install"), \
+                 mock.patch.object(controller, "upload", return_value="/tmp/helper"), \
+                 mock.patch.object(controller, "cleanup"), \
+                 mock.patch.object(controller, "remote", return_value="configured") as a_remote:
+                install_a.deploy(SimpleNamespace(a_address="203.0.113.10", a_sni=None,
+                    a_ssh="ubuntu@203.0.113.10", bundle=str(path), configure_only=False))
+                command = a_remote.call_args.args[1]
+                self.assertIn("--a-sni 203.0.113.10", command)
+                self.assertNotIn(upstream["psk"], command)
+                self.assertEqual(json.loads(a_remote.call_args.kwargs["payload"]), upstream)
+
+    def test_private_handoff_file_refuses_overwrite_and_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "b.cascade-b.json"
+            b = {"server_addr": "203.0.113.20:443", "outer_sni": "203.0.113.20",
+                 "psk": "a-random-outbound-secret-123456789"}
+            controller.write_bundle(path, b, "a" * 40)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(controller.read_bundle(path)["upstream"], b)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                controller.write_bundle(path, b, "a" * 40)
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "0600"):
+                controller.read_bundle(path)
+            link = pathlib.Path(temp) / "linked.cascade-b.json"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                controller.read_bundle(link)
 
     def test_ssh_never_exposes_remote_secret_errors(self):
         failure = subprocess.CompletedProcess([], 1, stdout="psk: SUPERSECRET", stderr="SUPERSECRET")

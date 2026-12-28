@@ -187,6 +187,13 @@ if [ -n "$CF_TOKEN" ]; then
   CERT_NOTE="public-trust Let's Encrypt wildcard (the certbot timer renews it and restarts the service)"
 else
   CN="${DOMAIN:-aetherlink.local}"
+  # If DOMAIN is a literal IPv4 address, SNI is an IP address: a DNS SAN
+  # spelling of that IP is insufficient for rustls/OpenSSL hostname checks.
+  # Include that address as an IP SAN even if the public-IP detector differs.
+  IP_CN=""
+  if [[ "$CN" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    IP_CN="$CN"
+  fi
   install -d -m 0700 "$PREFIX/certs"
   if [ ! -f "$PREFIX/certs/cert.pem" ]; then
     # An end-entity leaf, not a CA: rustls rejects a CA:TRUE certificate used
@@ -199,7 +206,7 @@ else
       -addext "basicConstraints=critical,CA:FALSE" \
       -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
       -addext "extendedKeyUsage=serverAuth" \
-      -addext "subjectAltName=DNS:$CN${IP:+,IP:$IP}" 2>/dev/null
+      -addext "subjectAltName=DNS:$CN${IP:+,IP:$IP}${IP_CN:+,IP:$IP_CN}" 2>/dev/null
     chmod 600 "$PREFIX/certs/key.pem"
   fi
   CERT_PEM="$PREFIX/certs/cert.pem"

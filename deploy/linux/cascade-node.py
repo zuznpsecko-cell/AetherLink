@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-side A/B cascade provisioning helper. Invoked over SSH by install-cascade-pair.py.
+"""Root-side provisioning helper. Invoked over SSH by the separate A/B installers.
 
 Secrets travel only in SSH stdin/stdout pipes; never in argv or the journal.
 Requires python3-yaml on both servers (installed by the fresh installer).
@@ -23,6 +23,7 @@ import yaml
 
 CONFIG = Path("/opt/aetherlink/server.yaml")
 LOCK = Path("/run/lock/aetherlink-cascade.lock")
+# Keep the original marker for configs managed by the earlier pair installer.
 MARKER = "# Managed cascade by deploy/linux/install-cascade-pair.py; rerun to update.\n"
 HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 

@@ -30,6 +30,7 @@ captures/
 !apps/android/gradle/wrapper/gradle-wrapper.jar
 
 # --- Secrets: keys, certs, credentials (NEVER commit) ---
+*.cascade-b.json
 *.pem
 *.key
 # Public, throwaway TLS test fixtures (see the README next to them): they

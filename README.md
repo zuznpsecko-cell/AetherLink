@@ -31,6 +31,8 @@ AetherLink session to server B, which is an ordinary direct server (no
 `cascade` block, its own PSK and certificate). A does not create a TUN or
 change host routes for A→B. The A→B session is lazy, one per authenticated
 client session, with bounded queues/backoff and no raw-ciphertext forwarding.
+B can be addressed by public IP alone if its TLS certificate has that IP in
+SAN; a separate DNS name for B is not required.
 
 ```yaml
 # A: existing server fields plus:
@@ -49,9 +51,9 @@ server:
     upstream_domains: []
 ```
 
-See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` (including the
-`deploy/linux/install-cascade-pair.py` two-VPS installer) for the operator
-notes. In split mode A's blocklist is enforced before path selection and
+See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` for operator
+notes and the separate `deploy/linux/install-cascade-b.py` and
+`install-cascade-a.py` scripts. In split mode A's blocklist is enforced before path selection and
 virtual DNS (`10.255.0.1:53`) is forwarded through B (including RU names), so
 DNS egress is B, not A. The client must keep full tunnel/DNS as usual, point
 only at A, and **disable `routing.presets: [ru]` and `action: direct` rules**:

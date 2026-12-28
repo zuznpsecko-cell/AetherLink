@@ -29,6 +29,10 @@ grep -q 'subjectAltName=.*IP:' "$inst" \
   || { echo "installer cert lacks an IP SAN (client prints outer_sni=IP)" >&2; fail=1; }
 grep -q 'CN="${DOMAIN:-aetherlink.local}"' "$inst" \
   || { echo "installer CN default changed" >&2; fail=1; }
+# DOMAIN=<literal IP> must produce a *matching* IP SAN even when the
+# external-IP detector returns another address (NAT/IPv6/offline).
+grep -Fq '${IP_CN:+,IP:$IP_CN}' "$inst" \
+  || { echo "installer lacks the configured IP SNI in SAN" >&2; fail=1; }
 
 command -v openssl >/dev/null 2>&1 || { echo "openssl missing" >&2; exit 1; }
 tmp="$(mktemp -d)"
@@ -62,6 +66,21 @@ if ! printf '%s\n' "$text" | grep -q 'DNS:aetherlink.local'; then
 fi
 if ! printf '%s\n' "$text" | grep -q 'IP Address:203.0.113.7'; then
   echo "generated cert lacks the IP SAN" >&2; fail=1
+fi
+
+# A/B split installer uses an IP as outer_sni when no DNS name exists.
+CN="203.0.113.20"
+IP_CN="$CN"
+IP="198.51.100.77" # Deliberately different public-IP detector result.
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout "$tmp/ip-key.pem" -out "$tmp/ip-cert.pem" \
+  -days 1 -subj "/CN=$CN" \
+  -addext "basicConstraints=critical,CA:FALSE" \
+  -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+  -addext "extendedKeyUsage=serverAuth" \
+  -addext "subjectAltName=DNS:$CN${IP:+,IP:$IP}${IP_CN:+,IP:$IP_CN}" 2>/dev/null
+if ! openssl x509 -in "$tmp/ip-cert.pem" -noout -checkip "$CN" | grep -q 'does match certificate'; then
+  echo "self-signed IP SNI does not match certificate" >&2; fail=1
 fi
 
 [ "$fail" -eq 0 ] || exit 1

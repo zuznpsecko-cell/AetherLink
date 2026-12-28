@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Shared SSH transport and source pinning for the separate A/B installers."""
+import ipaddress
+import json
+import os
+import stat
+from pathlib import Path
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+SSH_FLAGS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ConnectTimeout=10"]
+HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
+
+
+def valid_host(value):
+    if not isinstance(value, str) or not HOST_RE.fullmatch(value) or ".." in value:
+        raise ValueError("expected an IPv4 address or ASCII hostname")
+    return value
+
+
+def is_ip(value):
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def ssh_target(value):
+    if not re.fullmatch(r"(?:[a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*", value):
+        raise ValueError("use an SSH target like ubuntu@203.0.113.10")
+    valid_host(value.rsplit("@", 1)[-1])
+    return value
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(REPO), *args], text=True).strip()
+
+
+def pinned_source():
+    branch = git("branch", "--show-current")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch):
+        raise ValueError("checkout a named branch before installing")
+    head = git("rev-parse", "HEAD")
+    # Untracked test caches or notes do not affect the deployed commit; edits
+    # to tracked code must be committed before pinning a version.
+    if subprocess.run(["git", "-C", str(REPO), "diff", "--quiet", "HEAD"]).returncode:
+        raise ValueError("commit and push tracked changes before deployment")
+    git("ls-files", "--error-unmatch", "deploy/linux/install-cascade-a.py",
+        "deploy/linux/install-cascade-b.py", "deploy/linux/cascade_deploy_common.py",
+        "deploy/linux/cascade-node.py")
+    remote = git("ls-remote", "origin", "refs/heads/" + branch).split()
+    if not remote or remote[0] != head:
+        raise ValueError("origin branch must point at the local HEAD before deployment")
+    return branch, head
+
+
+def remote(host, command, payload=None):
+    cmd = ["ssh", *SSH_FLAGS, "-T", host, command]
+    result = subprocess.run(cmd, input=payload, text=True, capture_output=True, check=False)
+    if result.returncode:
+        # Remote output can contain credentials or PEM even on failure.
+        raise RuntimeError(f"{host}: remote step failed; check SSH/sudo and service logs on host")
+    return result.stdout
+
+
+def upload(host, local, name):
+    dest = "/tmp/aetherlink-cascade-" + name + "-" + secrets.token_hex(12)
+    result = subprocess.run(["scp", *SSH_FLAGS, "-q", str(local), f"{host}:{dest}"],
+                            text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError(f"{host}: could not upload helper (check SSH host key and permissions)")
+    return dest
+
+
+def q(value):
+    return shlex.quote(value)
+
+
+def cleanup(host, path):
+    try:
+        remote(host, "rm -f " + q(path))
+    except RuntimeError:
+        print(f"Warning: could not remove temporary helper on {host}: {path}", file=sys.stderr)
+
+
+def install(host, sni, branch, commit):
+    path = upload(host, HERE / "install-remote.sh", "installer")
+    try:
+        env = " ".join(f"{key}={q(value)}" for key, value in {
+            "DOMAIN": sni, "SOURCE_BRANCH": branch, "SOURCE_COMMIT": commit,
+            "PRINT_CLIENT_CONFIG": "0", "CLOUDFLARE_API_TOKEN": "", "WORK": "/tmp/aetherlink-install",
+        }.items())
+        # No passwords in argv or env. This install uses a self-signed cert;
+        # existing configs and certs are retained on rerun.
+        output = remote(host, f"sudo -n env {env} bash {q(path)} --yes")
+        print(f"{host}: server installed and started ({len(output.splitlines())} installer log lines)")
+    finally:
+        cleanup(host, path)
+
+
+
+def validate_upstream(upstream):
+    if not isinstance(upstream, dict) or set(upstream) not in (
+        {"server_addr", "outer_sni", "psk"},
+        {"server_addr", "outer_sni", "psk", "ca_pem"},
+    ):
+        raise ValueError("B handoff fields invalid")
+    if (not isinstance(upstream.get("server_addr"), str) or
+            not upstream["server_addr"].endswith(":443")):
+        raise ValueError("B address invalid")
+    valid_host(upstream["server_addr"][:-4])
+    valid_host(upstream.get("outer_sni", ""))
+    if not isinstance(upstream.get("psk"), str) or len(upstream["psk"]) < 16:
+        raise ValueError("B PSK invalid")
+    if "ca_pem" in upstream and (not isinstance(upstream["ca_pem"], str) or
+                                  "-----BEGIN CERTIFICATE-----" not in upstream["ca_pem"]):
+        raise ValueError("B certificate invalid")
+
+
+def write_bundle(path, upstream, commit):
+    """Create a 0600 handoff file only once; refuse symlinks and overwrites."""
+    validate_upstream(upstream)
+    if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid deployed commit")
+    path = Path(path).expanduser()
+    if path.exists() or path.is_symlink():
+        raise ValueError("bundle already exists; choose a new path")
+    payload = json.dumps({"format": 1, "source_commit": commit, "upstream": upstream}) + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def read_bundle(path):
+    path = Path(path).expanduser()
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise ValueError("bundle must be a regular 0600 file, not a symlink")
+        doc = json.load(stream)
+    if not isinstance(doc, dict) or set(doc) != {"format", "source_commit", "upstream"} or doc["format"] != 1:
+        raise ValueError("invalid B handoff bundle")
+    if doc["source_commit"] is not None and not re.fullmatch(r"[0-9a-f]{40}", str(doc["source_commit"])):
+        raise ValueError("invalid B bundle source commit")
+    validate_upstream(doc["upstream"])
+    return doc
