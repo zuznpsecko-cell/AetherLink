@@ -3,10 +3,34 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    ignore:
+      # Major bumps of these crates break the build and need a coordinated
+      # code migration, not a drive-by bump (each verified against CI):
+      # thiserror 2 derive rules, sha2 0.11 vs hmac 0.12 (digest pair),
+      # smoltcp 0.14 socket API, rustls builder deprecations/majors (Phase T).
+      # rustls is ignored entirely until the TLS builder migration lands;
+      # `cargo audit` in CI still flags advisories on the pinned version.
+      - dependency-name: "smoltcp"
+        update-types: ["major"]
+      - dependency-name: "sha2"
+        update-types: ["major"]
+      - dependency-name: "hmac"
+        update-types: ["major"]
+      - dependency-name: "thiserror"
+        update-types: ["major"]
+      - dependency-name: "rustls"
+    groups:
+      cargo-patch-minor:
+        update-types: ["patch", "minor"]
+        patterns: ["*"]
