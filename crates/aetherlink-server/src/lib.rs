@@ -6,8 +6,9 @@
 pub mod accept;
 pub mod auth;
 pub mod blocklist;
-pub mod config;
+pub mod cascade;
 pub mod cascade_mux;
+pub mod config;
 pub mod debug;
 pub mod dns;
 pub mod dns_observe;
@@ -74,13 +75,6 @@ impl Server {
     /// No socket serves until `serve_once`/`serve_forever` runs: `bind`
     /// only proves the config works (address, cert files, static root).
     pub fn bind(&self) -> Result<ServerListener> {
-        // Parsing the opt-in config before the outbound bridge is integrated
-        // must never silently run it as direct-only (that leaks B-bound flows).
-        if self.config.cascade.is_some() {
-            return Err(ServerError::ConfigError(
-                "cascade bridge is not yet implemented; refusing to serve".to_string(),
-            ));
-        }
         let addr: SocketAddr = self
             .config
             .listen
@@ -157,6 +151,7 @@ impl Server {
                 max_connections_per_ip: self.config.max_connections_per_ip,
                 live_per_ip: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 max_streams: self.config.max_streams,
+                cascade: self.config.cascade.clone(),
             },
         })
     }

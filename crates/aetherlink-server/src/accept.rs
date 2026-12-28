@@ -28,10 +28,12 @@ use aetherlink_protocol::{FrameType, DATA_FLOW_CONTROL, VIRTUAL_DNS_IP, VIRTUAL_
 use bytes::BytesMut;
 
 use crate::{
+    cascade::{CascadeReply, CascadeSession, FlowFailure},
     debug::debug_log,
     dns,
     pool::{Completion, RelayPool},
     relay,
+    route_policy::Decision,
 };
 
 /// How one accepted connection was served.
@@ -92,6 +94,9 @@ pub struct ServerCtx {
     /// (`MuxManager::set_max`): the mux is created before the config is in
     /// scope, and until now the configured value was silently ignored.
     pub max_streams: usize,
+    /// Optional split-egress cascade (DEC-030). `None` keeps the historical
+    /// direct-only path byte-for-byte unchanged.
+    pub cascade: Option<crate::config::CascadeConfig>,
 }
 
 /// Default cap when a context is built without an explicit one.
@@ -981,17 +986,26 @@ fn close_stream(
     }
 }
 
+#[derive(Default)]
+struct AdmitResult {
+    admitted: bool,
+    evicted: Option<u16>,
+}
+
 /// Give the id of a verified OPEN to its new flow, relayed to `target`.
 ///
-/// A duplicate or a refused OPEN leaves the id as it was.
-fn admit_open(
+/// A duplicate or a refused OPEN leaves the id as it was. `direct` controls
+/// whether the target enters the direct relay table: B-bound flows must never
+/// leave a direct route behind, even transiently.
+fn admit_flow(
     mux: &mut MuxManager,
     routes: &mut RouteTable,
     workers: &mut HashMap<u16, WorkerHandle>,
     header: &FrameHeader,
     target: (String, u16),
     is_udp: bool,
-) {
+    direct: bool,
+) -> AdmitResult {
     let id = header.stream_id;
     let live = mux.generation(id);
     if live == Some(header.generation) {
@@ -1001,14 +1015,16 @@ fn admit_open(
         debug_log(&format!(
             "tunnel: open id={id} duplicate for the live generation, ignoring"
         ));
-        return;
+        return AdmitResult::default();
     }
+    let mut evicted = None;
     // An id still in use is replaced, a new one needs room. Older clients
     // forget idle UDP flows without telling us, so the table fills up with
     // flows nobody uses any more (DEC-029).
     if live.is_none() {
         if let Some(idle) = mux.make_room() {
             routes.remove(&idle);
+            evicted = Some(idle);
             debug_log(&format!(
                 "tunnel: flow table full, longest idle udp id={idle} dropped"
             ));
@@ -1020,7 +1036,10 @@ fn admit_open(
         debug_log(&format!(
             "tunnel: open id={id} refused ({e}), skipping flow"
         ));
-        return;
+        return AdmitResult {
+            admitted: false,
+            evicted,
+        };
     }
     // A worker of the id's previous flow must go: its end would close the new
     // flow. Dropping the handle ends the relay silently.
@@ -1029,7 +1048,223 @@ fn admit_open(
             "tunnel: open id={id} recycled, stale worker dropped"
         ));
     }
-    routes.insert(id, target);
+    if direct {
+        routes.insert(id, target);
+    } else {
+        routes.remove(&id);
+    }
+    AdmitResult {
+        admitted: true,
+        evicted,
+    }
+}
+
+/// Close one B-bound flow on the client side without any direct fallback.
+///
+/// TCP gets the same empty-DATA FIN the direct relay uses for a failed or
+/// finished stream; UDP just frees the mux id. The generation check keeps a
+/// late B event from touching a newer incarnation of a recycled id.
+fn close_cascade_flow(
+    sess: &mut session::ServerSession,
+    stream: &mut tls::ServerTlsStream,
+    routes: &mut RouteTable,
+    failure: FlowFailure,
+) -> bool {
+    let id = failure.inbound_id;
+    if sess.mux.generation(id) != Some(failure.generation) {
+        return true;
+    }
+    if !failure.is_udp {
+        match sess.mux.seal_data(sess.keys.tx_key(), id, &[], 128) {
+            Ok(sealed) => {
+                if let Err(e) = write_sealed(stream, &sealed.header, &sealed.ciphertext) {
+                    debug_log(&format!(
+                        "cascade: close id={id} write to client failed ({e})"
+                    ));
+                    note_end(format!("cascade close write to client failed: {e}"));
+                    return false;
+                }
+            }
+            Err(e) => {
+                debug_log(&format!("cascade: close id={id} seal failed: {e}"));
+            }
+        }
+    }
+    routes.remove(&id);
+    let _ = sess.mux.close(id);
+    true
+}
+
+fn close_cascade_failures(
+    sess: &mut session::ServerSession,
+    stream: &mut tls::ServerTlsStream,
+    routes: &mut RouteTable,
+    failures: Vec<FlowFailure>,
+) -> bool {
+    for failure in failures {
+        if !close_cascade_flow(sess, stream, routes, failure) {
+            return false;
+        }
+    }
+    true
+}
+
+fn handle_cascade_reply(
+    cascade: &mut CascadeSession,
+    sess: &mut session::ServerSession,
+    stream: &mut tls::ServerTlsStream,
+    routes: &mut RouteTable,
+    reply: CascadeReply,
+) -> bool {
+    let CascadeReply {
+        inbound_id,
+        generation,
+        is_udp,
+        payload,
+    } = reply;
+    let now = Instant::now();
+    if is_udp {
+        if sess.mux.generation(inbound_id) != Some(generation) {
+            return true;
+        }
+        // B's TLS+AEAD already authenticated this payload in the bridge.
+        cascade.observe_dns_reply(inbound_id, generation, &payload, now);
+        return match send_chunked(sess, stream, inbound_id, &payload, true) {
+            Ok(()) => true,
+            Err(e) => {
+                debug_log(&format!(
+                    "cascade: udp reply id={inbound_id} write to client failed ({e})"
+                ));
+                note_end(format!("cascade udp reply write failed: {e}"));
+                false
+            }
+        };
+    }
+    if sess.mux.generation(inbound_id) != Some(generation) {
+        return true;
+    }
+    if payload.is_empty() {
+        return close_cascade_flow(
+            sess,
+            stream,
+            routes,
+            FlowFailure {
+                inbound_id,
+                generation,
+                is_udp,
+            },
+        );
+    }
+    match send_chunked(sess, stream, inbound_id, &payload, false) {
+        Ok(()) => true,
+        Err(e) => {
+            debug_log(&format!(
+                "cascade: tcp reply id={inbound_id} write to client failed ({e})"
+            ));
+            note_end(format!("cascade tcp reply write failed: {e}"));
+            false
+        }
+    }
+}
+
+/// Non-blocking drain of B's verified replies and closure events.
+fn drain_cascade(
+    cascade: &mut Option<CascadeSession>,
+    sess: &mut session::ServerSession,
+    stream: &mut tls::ServerTlsStream,
+    routes: &mut RouteTable,
+) -> bool {
+    let Some(cascade) = cascade.as_mut() else {
+        return true;
+    };
+    let polled = cascade.poll(Instant::now());
+    if !close_cascade_failures(sess, stream, routes, polled.closed) {
+        return false;
+    }
+    for reply in polled.replies {
+        if !handle_cascade_reply(cascade, sess, stream, routes, reply) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Decide and admit one authenticated OPEN. The route is fixed here and only
+/// here; B-bound flows never enter the direct `routes` table.
+#[allow(clippy::too_many_arguments)]
+fn handle_open_flow(
+    cascade: &mut Option<CascadeSession>,
+    sess: &mut session::ServerSession,
+    stream: &mut tls::ServerTlsStream,
+    routes: &mut RouteTable,
+    workers: &mut HashMap<u16, WorkerHandle>,
+    header: &FrameHeader,
+    host: String,
+    port: u16,
+    is_udp: bool,
+    virtual_dns: bool,
+) -> std::result::Result<(), String> {
+    let id = header.stream_id;
+    if sess.mux.generation(id) == Some(header.generation) {
+        debug_log(&format!(
+            "tunnel: open id={id} duplicate for the live generation, ignoring"
+        ));
+        return Ok(());
+    }
+    let now = Instant::now();
+    let decision = match cascade.as_ref() {
+        None => Decision::DirectA,
+        Some(bridge) => bridge.decide(&host, port, is_udp, virtual_dns, now),
+    };
+    // A recycled id must release its previous B mapping (and tell B to stop
+    // that relay) before it can belong to either path again.
+    if let Some(bridge) = cascade.as_mut() {
+        let failures = bridge.reset_flow(id, None, now);
+        if !close_cascade_failures(sess, stream, routes, failures) {
+            return Err("cascade close write failed before open".to_string());
+        }
+    }
+    let direct = decision == Decision::DirectA;
+    let admitted = admit_flow(
+        &mut sess.mux,
+        routes,
+        workers,
+        header,
+        (host.clone(), port),
+        is_udp,
+        direct,
+    );
+    if let Some(idle) = admitted.evicted {
+        if let Some(bridge) = cascade.as_mut() {
+            let failures = bridge.reset_flow(idle, None, now);
+            if !close_cascade_failures(sess, stream, routes, failures) {
+                return Err("cascade close write failed after eviction".to_string());
+            }
+        }
+    }
+    if !admitted.admitted {
+        return Ok(());
+    }
+    if direct {
+        debug_log(&format!(
+            "tunnel: open id={id} -> {}:{} via A (direct)",
+            host, port
+        ));
+        return Ok(());
+    }
+    debug_log(&format!(
+        "tunnel: open id={id} -> {}:{} via B (upstream)",
+        host, port
+    ));
+    let bridge = cascade.as_mut().expect("B decision requires cascade");
+    if let Err(failures) =
+        bridge.open_flow(id, header.generation, host, port, is_udp, virtual_dns, now)
+    {
+        if !close_cascade_failures(sess, stream, routes, failures) {
+            return Err("cascade close write failed after open refusal".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Seal + write one stream-worker reply; returns `Some(wire_bytes)` on success
@@ -1471,6 +1706,10 @@ fn tunnel_loop(
     // at this point — the handshake just finished).
     sess.mux.set_max(ctx.max_streams);
     sess.mux.set_data_flags(DATA_FLOW_CONTROL);
+    let mut cascade = ctx
+        .cascade
+        .as_ref()
+        .map(|cfg| CascadeSession::new(cfg.clone(), ctx.egress.clone()));
     // Best-effort: without a timeout an idle peer wedges completion
     // draining; failure keeps the old blocking behaviour. Keep writes
     // unbounded (`set_write_timeout(None)`) so large downstream bursts
@@ -1514,6 +1753,9 @@ fn tunnel_loop(
                         &mut dead,
                     ) {
                         return end_reason("reply write failed during idle drain");
+                    }
+                    if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                        return end_reason("cascade reply write failed during idle drain");
                     }
                 }
                 Err(e) => {
@@ -1582,6 +1824,10 @@ fn tunnel_loop(
                         body_err = Some(end_reason("reply write failed during body wait"));
                         break false;
                     }
+                    if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                        body_err = Some(end_reason("cascade reply write failed during body wait"));
+                        break false;
+                    }
                 }
                 Err(e) => {
                     body_err = Some(format!("body read error: {e}"));
@@ -1602,6 +1848,36 @@ fn tunnel_loop(
         }
         match header.frame_type {
             FrameType::Data => {
+                let id = header.stream_id;
+                if cascade.as_ref().is_some_and(|c| c.is_upstream(id)) {
+                    let pt = match sess.mux.open_data(sess.keys.rx_key(), &header, &ct) {
+                        Ok(pt) => pt,
+                        Err(e) => {
+                            debug_log(&format!(
+                                "tunnel: cascade data id={id} open failed: {e}, skipping frame"
+                            ));
+                            continue;
+                        }
+                    };
+                    count_up(pt.len());
+                    let now = Instant::now();
+                    let outcome = cascade.as_mut().expect("cascade checked").send_payload(
+                        id,
+                        header.generation,
+                        pt,
+                        false,
+                        now,
+                    );
+                    if let Err(failures) = outcome {
+                        if !close_cascade_failures(&mut sess, stream, routes, failures) {
+                            return end_reason("cascade close write failed after data frame");
+                        }
+                    }
+                    if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                        return end_reason("cascade reply write failed after data frame");
+                    }
+                    continue;
+                }
                 let Some(target) = routes.get(&header.stream_id).cloned() else {
                     // One stray stream (its OPEN was skipped, or the stream
                     // already closed) must not take the whole tunnel down —
@@ -1682,6 +1958,49 @@ fn tunnel_loop(
                 }
             }
             FrameType::UdpDatagram => {
+                let id = header.stream_id;
+                if cascade.as_ref().is_some_and(|c| c.is_upstream(id)) {
+                    let pt = match sess.mux.open_datagram(sess.keys.rx_key(), &header, &ct) {
+                        Ok(pt) => pt,
+                        Err(e) => {
+                            debug_log(&format!(
+                                "tunnel: cascade datagram id={id} open failed: {e}, skipping frame"
+                            ));
+                            continue;
+                        }
+                    };
+                    let is_virtual = cascade
+                        .as_ref()
+                        .and_then(|c| c.flow(id))
+                        .is_some_and(|flow| flow.virtual_dns);
+                    if is_virtual {
+                        if let Some(qname) = crate::blocklist::dns_query_name(&pt) {
+                            if ctx.blocklist.is_blocked(&qname) {
+                                debug_log(&format!(
+                                    "tunnel: cascade datagram id={id} DNS {qname} blocked"
+                                ));
+                                let reply = dns::empty_response(&pt);
+                                if let Err(e) = send_chunked(&mut sess, stream, id, &reply, true) {
+                                    return format!("blocked dns reply write failed: {e}");
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    let now = Instant::now();
+                    let bridge = cascade.as_mut().expect("cascade checked");
+                    let _ = bridge.register_dns_query(id, header.generation, &pt, now);
+                    let outcome = bridge.send_payload(id, header.generation, pt, true, now);
+                    if let Err(failures) = outcome {
+                        if !close_cascade_failures(&mut sess, stream, routes, failures) {
+                            return end_reason("cascade close write failed after udp datagram");
+                        }
+                    }
+                    if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                        return end_reason("cascade reply write failed after udp datagram");
+                    }
+                    continue;
+                }
                 let Some(target) = routes.get(&header.stream_id).cloned() else {
                     // Parity with FrameType::Data: a UDP datagram whose OPEN
                     // was skipped (blocklist, transient DNS error, QUIC/STUN
@@ -1818,6 +2137,25 @@ fn tunnel_loop(
                     "tunnel: window update id={} {total:?}",
                     header.stream_id
                 ));
+                if cascade
+                    .as_ref()
+                    .is_some_and(|c| c.is_upstream(header.stream_id))
+                {
+                    if let Some(total) = total {
+                        let failures = cascade.as_mut().expect("cascade checked").window_update(
+                            header.stream_id,
+                            total,
+                            Instant::now(),
+                        );
+                        if !close_cascade_failures(&mut sess, stream, routes, failures) {
+                            return end_reason("cascade close write failed after window update");
+                        }
+                        if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                            return end_reason("cascade reply write failed after window update");
+                        }
+                    }
+                    continue;
+                }
                 if let (Some(worker), Some(total)) = (workers.get(&header.stream_id), total) {
                     worker.limit.set(total);
                 }
@@ -1836,6 +2174,23 @@ fn tunnel_loop(
                     "tunnel: stream rst id={}, closing stream",
                     header.stream_id
                 ));
+                if cascade
+                    .as_ref()
+                    .is_some_and(|c| c.is_upstream(header.stream_id))
+                {
+                    let failures = cascade.as_mut().expect("cascade checked").reset_flow(
+                        header.stream_id,
+                        None,
+                        Instant::now(),
+                    );
+                    if !close_cascade_failures(&mut sess, stream, routes, failures) {
+                        return end_reason("cascade close write failed after rst");
+                    }
+                    if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+                        return end_reason("cascade reply write failed after rst");
+                    }
+                    continue;
+                }
                 workers.remove(&header.stream_id);
                 routes.remove(&header.stream_id);
                 let _ = sess.mux.close(header.stream_id);
@@ -1865,14 +2220,20 @@ fn tunnel_loop(
                 ));
                 // No dial here: the worker dials (DEC-022). Resolving a
                 // client-supplied name on this loop would stall every flow.
-                admit_open(
-                    &mut sess.mux,
+                if let Err(why) = handle_open_flow(
+                    &mut cascade,
+                    &mut sess,
+                    stream,
                     routes,
                     &mut workers,
                     &header,
-                    (target.addr, target.port),
+                    target.addr,
+                    target.port,
                     false,
-                );
+                    false,
+                ) {
+                    return why;
+                }
             }
             FrameType::OpenUdp => {
                 let flow = match MuxManager::parse_open_udp(sess.keys.rx_key(), &header, &ct) {
@@ -1891,10 +2252,11 @@ fn tunnel_loop(
                     ));
                     continue;
                 }
-                // Virtual-resolver intercept: the client only knows
-                // 10.255.0.1:53; the server terminates it at its upstream
-                // (dialing .1 would time out and kill the loop instead).
-                let (addr, port) = if flow.addr == VIRTUAL_DNS_IP && flow.port == VIRTUAL_DNS_PORT {
+                let virtual_dns = flow.addr == VIRTUAL_DNS_IP && flow.port == VIRTUAL_DNS_PORT;
+                // Direct mode keeps terminating virtual DNS at A's upstream.
+                // In cascade mode the original logical 10.255.0.1:53 target
+                // is sent to B, which applies its own virtual-DNS intercept.
+                let (addr, port) = if virtual_dns && cascade.is_none() {
                     let primary = ctx.dns_upstream.first().cloned().unwrap_or_default();
                     debug_log(&format!(
                         "tunnel: open_udp id={} virtual dns -> upstream {}",
@@ -1916,14 +2278,20 @@ fn tunnel_loop(
                 };
                 // Same as OPEN_TCP: the relay pool resolves and dials
                 // (DEC-022); the loop only records where the flow goes.
-                admit_open(
-                    &mut sess.mux,
+                if let Err(why) = handle_open_flow(
+                    &mut cascade,
+                    &mut sess,
+                    stream,
                     routes,
                     &mut workers,
                     &header,
-                    (addr, port),
+                    addr,
+                    port,
                     true,
-                );
+                    virtual_dns,
+                ) {
+                    return why;
+                }
             }
             other => {
                 debug_log("tunnel: unsupported frame type, closing");
@@ -1933,6 +2301,9 @@ fn tunnel_loop(
                     header.stream_id, header.length
                 );
             }
+        }
+        if !drain_cascade(&mut cascade, &mut sess, stream, routes) {
+            return end_reason("cascade reply write failed after frame");
         }
     }
 }

@@ -91,7 +91,7 @@ pub struct ServerConfig {
     pub blocklist_enabled: bool,
     /// Which resolved addresses the relay may dial (DEC-021).
     pub egress: crate::egress::EgressPolicy,
-    /// Optional split egress. Binding fails closed until its bridge is ready.
+    /// Optional split egress (DEC-030). `None` keeps direct-only behaviour.
     pub cascade: Option<CascadeConfig>,
 }
 
@@ -190,7 +190,9 @@ fn endpoint(value: &str, field: &str) -> Result<(String, u16)> {
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     if host.is_empty()
         || host.chars().any(char::is_whitespace)
@@ -205,74 +207,117 @@ fn endpoint(value: &str, field: &str) -> Result<(String, u16)> {
 }
 
 fn string_entries(doc: &serde_json::Value, key: &str) -> Result<Vec<String>> {
-    let Some(value) = doc.get(key) else { return Ok(Vec::new()); };
-    let list = value.as_array().ok_or_else(||
-        ServerError::ConfigError(format!("cascade.{key} must be an array")))?;
-    list.iter().map(|item| {
-        item.as_str().map(str::to_string).ok_or_else(||
-            ServerError::ConfigError(format!("cascade.{key} entries must be strings")))
-    }).collect()
+    let Some(value) = doc.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| ServerError::ConfigError(format!("cascade.{key} must be an array")))?;
+    list.iter()
+        .map(|item| {
+            item.as_str().map(str::to_string).ok_or_else(|| {
+                ServerError::ConfigError(format!("cascade.{key} entries must be strings"))
+            })
+        })
+        .collect()
 }
 
 impl CascadeConfig {
     fn parse(doc: &serde_json::Value, listen: &str) -> Result<Self> {
-        reject_unknown_keys(doc, &[
-            "mode", "upstream", "direct_cidrs", "upstream_cidrs",
-            "direct_domains", "upstream_domains",
-        ], "cascade")?;
-        if doc.get("mode").and_then(serde_json::Value::as_str)
-            != Some("ru_direct_other_upstream") {
+        reject_unknown_keys(
+            doc,
+            &[
+                "mode",
+                "upstream",
+                "direct_cidrs",
+                "upstream_cidrs",
+                "direct_domains",
+                "upstream_domains",
+            ],
+            "cascade",
+        )?;
+        if doc.get("mode").and_then(serde_json::Value::as_str) != Some("ru_direct_other_upstream") {
             return Err(ServerError::ConfigError("cascade.mode invalid".to_string()));
         }
-        let upstream = doc.get("upstream").ok_or_else(||
-            ServerError::ConfigError("cascade.upstream missing".to_string()))?;
-        reject_unknown_keys(upstream, &["server_addr", "outer_sni", "psk", "ca_pem"],
-            "cascade.upstream")?;
+        let upstream = doc
+            .get("upstream")
+            .ok_or_else(|| ServerError::ConfigError("cascade.upstream missing".to_string()))?;
+        reject_unknown_keys(
+            upstream,
+            &["server_addr", "outer_sni", "psk", "ca_pem"],
+            "cascade.upstream",
+        )?;
         let server_addr = required_str(upstream, "server_addr")?;
         let outer_sni = required_str(upstream, "outer_sni")?;
         let psk = required_str(upstream, "psk")?;
-        if psk.len() < aetherlink_crypto::MIN_PSK_LEN ||
-            aetherlink_crypto::is_placeholder_psk(&psk) {
-            return Err(ServerError::ConfigError("cascade.upstream.psk invalid".to_string()));
+        if psk.len() < aetherlink_crypto::MIN_PSK_LEN || aetherlink_crypto::is_placeholder_psk(&psk)
+        {
+            return Err(ServerError::ConfigError(
+                "cascade.upstream.psk invalid".to_string(),
+            ));
         }
         let (host, port) = endpoint(&server_addr, "cascade.upstream.server_addr")?;
-        aetherlink_core::tls::server_name(&outer_sni)
-            .map_err(|_| ServerError::ConfigError("cascade.upstream.outer_sni invalid".to_string()))?;
+        aetherlink_core::tls::server_name(&outer_sni).map_err(|_| {
+            ServerError::ConfigError("cascade.upstream.outer_sni invalid".to_string())
+        })?;
         let (own_host, own_port) = endpoint(listen, "listen")?;
-        let loopback = |s: &str| s == "localhost" || s.parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-        if port == own_port && (host == own_host ||
-            ((own_host == "0.0.0.0" || own_host == "::") && loopback(&host))) {
-            return Err(ServerError::ConfigError("cascade upstream points at own listener".to_string()));
+        let loopback = |s: &str| {
+            s == "localhost"
+                || s.parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        };
+        let wildcard = |s: &str| s == "0.0.0.0" || s == "::";
+        let local_listener_name = |s: &str| loopback(s) || wildcard(s);
+        if port == own_port
+            && (host == own_host || (local_listener_name(&host) && local_listener_name(&own_host)))
+        {
+            return Err(ServerError::ConfigError(
+                "cascade upstream points at own listener".to_string(),
+            ));
         }
         let ca_pem = match upstream.get("ca_pem") {
             None => None,
             Some(v) => {
-                let pem = v.as_str().filter(|s| !s.is_empty()).ok_or_else(||
-                    ServerError::ConfigError("cascade.upstream.ca_pem invalid".to_string()))?;
-                aetherlink_core::tls::system_client_config_with_ca(Some(pem))
-                    .map_err(|_| ServerError::ConfigError("cascade.upstream.ca_pem invalid".to_string()))?;
+                let pem = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    ServerError::ConfigError("cascade.upstream.ca_pem invalid".to_string())
+                })?;
+                aetherlink_core::tls::system_client_config_with_ca(Some(pem)).map_err(|_| {
+                    ServerError::ConfigError("cascade.upstream.ca_pem invalid".to_string())
+                })?;
                 Some(pem.to_string())
             }
         };
         let cidrs = |key| -> Result<Vec<crate::egress::Cidr>> {
-            string_entries(doc, key)?.iter().map(|s| {
-                crate::egress::Cidr::parse(s).ok_or_else(||
-                    ServerError::ConfigError(format!("cascade.{key} bad CIDR")))
-            }).collect()
+            string_entries(doc, key)?
+                .iter()
+                .map(|s| {
+                    crate::egress::Cidr::parse(s)
+                        .ok_or_else(|| ServerError::ConfigError(format!("cascade.{key} bad CIDR")))
+                })
+                .collect()
         };
         let domains = |key| -> Result<Vec<String>> {
-            string_entries(doc, key)?.iter().map(|s| {
-                let name = s.trim_end_matches('.');
-                let (host, _) = endpoint(&format!("{name}:443"), &format!("cascade.{key}"))?;
-                if host.parse::<std::net::IpAddr>().is_ok() {
-                    return Err(ServerError::ConfigError(format!("cascade.{key} requires domain")));
-                }
-                Ok(host)
-            }).collect()
+            string_entries(doc, key)?
+                .iter()
+                .map(|s| {
+                    let name = s.trim_end_matches('.');
+                    let (host, _) = endpoint(&format!("{name}:443"), &format!("cascade.{key}"))?;
+                    if host.parse::<std::net::IpAddr>().is_ok() {
+                        return Err(ServerError::ConfigError(format!(
+                            "cascade.{key} requires domain"
+                        )));
+                    }
+                    Ok(host)
+                })
+                .collect()
         };
         Ok(Self {
-            upstream: UpstreamConfig { server_addr, outer_sni, psk, ca_pem },
+            upstream: UpstreamConfig {
+                server_addr,
+                outer_sni,
+                psk,
+                ca_pem,
+            },
             overrides: crate::route_policy::RouteOverrides {
                 direct_cidrs: cidrs("direct_cidrs")?,
                 upstream_cidrs: cidrs("upstream_cidrs")?,

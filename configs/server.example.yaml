@@ -43,3 +43,26 @@ server:
   # Optional flat file (one suffix per line, `#` comments) with the full
   # category-ads-all DB. Fetch it via scripts/fetch-blocklist.ps1.
   # blocked_domains_file: "assets/blocklist-ads.txt"
+  # Optional RU split-egress cascade (DEC-030). Leave this block commented
+  # out for the historical direct-only server. B must be an ordinary direct
+  # server with its own PSK/certificate and NO `cascade` block. A's clients
+  # still connect only to A and must disable the client-side `[ru]` preset.
+  # Virtual DNS in split mode goes through B (including RU names).
+  # Classification is TTL-bound per session and IP/DNS based, not a guarantee
+  # for every RU site (DoH/DoT, shared CDN IPs and unknown IPv6 go via B).
+  # cascade:
+  #   mode: ru_direct_other_upstream
+  #   upstream:
+  #     server_addr: "b.example.com:443"
+  #     outer_sni: "b.example.com"
+  #     psk: "generate-a-separate-A-to-B-secret"  # never the client PSK
+  #     # Inline PEM trust anchor for a private CA; omit to use system roots.
+  #     # ca_pem: |
+  #     #   -----BEGIN CERTIFICATE-----
+  #     #   ...
+  #     #   -----END CERTIFICATE-----
+  #   # Explicit exceptions: upstream_* win over direct_* and the RU preset.
+  #   direct_cidrs: []
+  #   upstream_cidrs: []
+  #   direct_domains: []
+  #   upstream_domains: []

@@ -92,7 +92,7 @@ pub fn ru_ip_contains(ip: Ipv4Addr) -> bool {
 #[must_use]
 pub fn ru_name_matches(name: &str) -> bool {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
-    RU_DOMAINS.iter().any(|domain| name.as_str() == *domain)
+    RU_DOMAINS.contains(&name.as_str())
         || RU_SUFFIXES
             .iter()
             .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))

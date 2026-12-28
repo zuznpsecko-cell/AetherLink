@@ -57,6 +57,7 @@ fn ctx() -> ServerCtx {
         max_connections_per_ip: 0,
         live_per_ip: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         max_streams: aetherlink_server::accept::DEFAULT_MAX_STREAMS,
+        cascade: None,
     }
 }
 

@@ -85,7 +85,10 @@ impl RoutePolicy {
     /// Record a verified DNS response's IP/name/TTL. Authentication, query
     /// matching and DNS parsing are the caller's responsibility (P5).
     pub fn observe(&mut self, ip: Ipv4Addr, name: &str, ttl: Duration, now: Instant) {
-        if self.saturated || ttl.is_zero() || ip.is_unspecified() || ip.is_loopback() {
+        // Loopback observations are kept: they only select the path, while
+        // the mandatory egress policy still refuses private/metadata targets
+        // unless the operator explicitly allowed them.
+        if self.saturated || ttl.is_zero() || ip.is_unspecified() {
             return;
         }
         let name = name.trim_end_matches('.').to_ascii_lowercase();
@@ -134,7 +137,11 @@ impl RoutePolicy {
         };
         // Explicit upstream exceptions win even if an explicit direct CIDR
         // also matches. Observed names never come from other client sessions.
-        if self.overrides.upstream_cidrs.iter().any(|cidr| cidr.contains(ip))
+        if self
+            .overrides
+            .upstream_cidrs
+            .iter()
+            .any(|cidr| cidr.contains(ip))
             || names.is_some_and(|names| {
                 names.iter().any(|entry| {
                     entry.expires > now
@@ -144,7 +151,11 @@ impl RoutePolicy {
         {
             return Decision::UpstreamB;
         }
-        if self.overrides.direct_cidrs.iter().any(|cidr| cidr.contains(ip))
+        if self
+            .overrides
+            .direct_cidrs
+            .iter()
+            .any(|cidr| cidr.contains(ip))
             || names.is_some_and(|names| {
                 names.iter().any(|entry| {
                     entry.expires > now
@@ -177,5 +188,30 @@ impl RoutePolicy {
             }
         }
         Decision::UpstreamB
+    }
+
+    /// Classify an OPEN that already carries a domain name instead of an IP.
+    ///
+    /// No lookup is performed here (DEC-022): explicit operator exceptions
+    /// win, then the shared RU suffix/name preset, and everything else goes
+    /// to B. The per-IP TTL observations cannot be consulted for a name that
+    /// the client did not resolve through our virtual DNS.
+    #[must_use]
+    pub fn decide_name(&self, name: &str, _now: Instant) -> Decision {
+        if self.saturated {
+            return Decision::UpstreamB;
+        }
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        if matches_domain(&self.overrides.upstream_domains, &name) {
+            return Decision::UpstreamB;
+        }
+        if matches_domain(&self.overrides.direct_domains, &name) {
+            return Decision::DirectA;
+        }
+        if ru_name_matches(&name) {
+            Decision::DirectA
+        } else {
+            Decision::UpstreamB
+        }
     }
 }

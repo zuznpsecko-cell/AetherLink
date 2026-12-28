@@ -49,8 +49,8 @@ fn name(payload: &[u8], start: usize) -> Option<(String, usize)> {
             return Some((out, consumed));
         }
         if len & 0xC0 == 0xC0 {
-            let target = ((usize::from(len & 0x3f)) << 8)
-                | usize::from(*payload.get(pos.checked_add(1)?)?);
+            let target =
+                ((usize::from(len & 0x3f)) << 8) | usize::from(*payload.get(pos.checked_add(1)?)?);
             if !jumped {
                 consumed = pos.checked_add(2)?.checked_sub(start)?;
                 jumped = true;
@@ -67,7 +67,10 @@ fn name(payload: &[u8], start: usize) -> Option<(String, usize)> {
         }
         let end = pos.checked_add(1 + usize::from(len))?;
         let label = payload.get(pos + 1..end)?;
-        if !label.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_') {
+        if !label
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+        {
             return None;
         }
         parts.push(String::from_utf8(label.to_vec()).ok()?.to_ascii_lowercase());
@@ -163,7 +166,9 @@ impl DnsCorrelation {
         now: Instant,
         routes: &mut RoutePolicy,
     ) -> bool {
-        let Some(q) = question(payload, false) else { return false; };
+        let Some(q) = question(payload, false) else {
+            return false;
+        };
         if self.pending.len() >= MAX_PENDING {
             self.pending.retain(|_, entry| entry.expires > now);
             if self.pending.len() >= MAX_PENDING {
@@ -171,10 +176,13 @@ impl DnsCorrelation {
                 return false;
             }
         }
-        self.pending.insert((flow, generation, q.txid), Pending {
-            name: q.name,
-            expires: now + PENDING_TTL,
-        });
+        self.pending.insert(
+            (flow, generation, q.txid),
+            Pending {
+                name: q.name,
+                expires: now + PENDING_TTL,
+            },
+        );
         true
     }
 
@@ -189,15 +197,21 @@ impl DnsCorrelation {
         now: Instant,
         routes: &mut RoutePolicy,
     ) -> bool {
-        let Some(q) = question(payload, true) else { return false; };
+        let Some(q) = question(payload, true) else {
+            return false;
+        };
         if payload[2] & 0x02 != 0 || payload[3] & 0x0f != 0 {
             return false; // truncated/error reply: no confirmed address
         }
-        let Some(pending) = self.pending.get(&(flow, generation, q.txid)) else { return false; };
+        let Some(pending) = self.pending.get(&(flow, generation, q.txid)) else {
+            return false;
+        };
         if pending.expires <= now || pending.name != q.name {
             return false;
         }
-        let Some(records) = answer_records(payload, q.end) else { return false; };
+        let Some(records) = answer_records(payload, q.end) else {
+            return false;
+        };
         self.pending.remove(&(flow, generation, q.txid));
         let mut reachable = HashMap::from([(q.name.clone(), u32::MAX)]);
         for _ in 0..MAX_CNAME_DEPTH {
@@ -220,14 +234,19 @@ impl DnsCorrelation {
                     }
                 }
             }
-            if !changed { break; }
+            if !changed {
+                break;
+            }
         }
         for record in records {
             if let RecordValue::Address(ip) = record.value {
                 if let Some(&chain_ttl) = reachable.get(&record.owner) {
-                    routes.observe(ip, &q.name, Duration::from_secs(u64::from(
-                        chain_ttl.min(record.ttl),
-                    )), now);
+                    routes.observe(
+                        ip,
+                        &q.name,
+                        Duration::from_secs(u64::from(chain_ttl.min(record.ttl))),
+                        now,
+                    );
                 }
             }
         }

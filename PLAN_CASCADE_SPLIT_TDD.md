@@ -1,9 +1,11 @@
 # PLAN_CASCADE_SPLIT_TDD — опциональный каскад с выходом RU через A, остального через B
 
-> **Статус: подготовлены P1–P3 и части P4/P5 (без зелёных гейтов); каскад ещё не подключён.**
-> `server.cascade` при bind преднамеренно отвергается, пока не готов мост.
-> Проверки Rust заблокированы: в текущей среде нет `cargo`/`rustc`;
-> ход работ — [`docs/CASCADE_PROGRESS.md`](docs/CASCADE_PROGRESS.md).
+> **Статус на 2026-12-28: локальный каскад реализован и проверен E2E; живая проверка на двух VPS — `PENDING`.**
+> `server.cascade` принимается `Server::bind` только после зелёных E2E и fail-closed проверок;
+> без блока сервер работает как прежде (direct-only). Rust 1.101.0, `rustfmt` и clippy доступны;
+> фактические результаты, baseline-дефекты и ограничения — в
+> [`docs/CASCADE_PROGRESS.md`](docs/CASCADE_PROGRESS.md) и [`docs/CASCADE_ISSUES.md`](docs/CASCADE_ISSUES.md).
+> Чекбоксы §2 ниже — исходный TDD-план; фактический итог — в §4.
 > Цель: клиент подключается только к серверу A;
 > A выпускает выбранный RU-трафик сам, а остальной отправляет через сервер B по
 > AetherLink. Без новой настройки оба сервера продолжают работать как сейчас.
@@ -246,3 +248,43 @@ flows: измерения сохранять, не подменять тесты
 (4) на A/B нет открытого proxy, PSK не логируется, TLS-проверка обязательна;
 (5) ограничения доменной маршрутизации документированы и live-проверка либо
 выполнена, либо честно помечена `PENDING`.
+
+## 4. Фактический статус на 2026-12-28
+
+- **P0 baseline:** `rustc`/`cargo` 1.101.0 (pinned `1.101.0-x86_64-pc-windows-msvc`)
+  подтверждены. Исходный `cargo fmt --all --check` был красным на
+  неотформатированных заготовках; `cargo check --locked --workspace --all-targets`
+  прошёл после загрузки окружения VS Build Tools (`vcvars64.bat`, иначе
+  `link.exe` не видел `msvcrt.lib`). Полный baseline-прогон тестов выявил два
+  существовавших до изменений дефекта: падение
+  `aetherlink-client::connect_protected::protected_connect_honours_the_deadline`
+  (на Windows ожидается `PlatformError`, приходит TLS timeout) и зависание
+  `aetherlink-server::e2e_tunnel::infinite_fast_download_aborted_by_rst_immediately_allows_upload`
+  (воспроизведено и в изоляции >120 с). Их нельзя считать зелёными; см.
+  [`docs/CASCADE_PROGRESS.md`](docs/CASCADE_PROGRESS.md).
+- **P1–P6:** реализованы и подключены. `RoutePolicy` и общий RU snapshot
+  используются на OPEN; `CascadeSession` + `CascadeMux` переводят OPEN/DATA/UDP/
+  ответы/FIN/RST/WINDOW_UPDATE между независимыми TLS+mux сессиями; очереди
+  ограничены, backpressure не блокирует RU; при отказе/переполнении B только
+  B-flows закрываются без direct fallback. Egress A проверяется до B, B — на
+  фактическом resolved IP. DNS-корреляция получает только проверенные B
+  ответы и учитывает flow id+generation, txid, QNAME/QTYPE, CNAME/A и TTL.
+- **P7:** локальные E2E с двумя серверами (17 тестов, включая реальный
+  `Server::bind`) и unit-тесты зелёные; `Server::bind` больше не отвергает
+  валидный `cascade`. Операторская документация обновлена (`README.md`,
+  `configs/server.example.yaml`, `docs/DEPLOY_UBUNTU.md`, `docs/STATUS.md`,
+  DEC-030). **Ручная L3-проверка с двумя VPS и сетевым capture — `PENDING`**:
+  в этой среде нет двух VPS/публичных egress IP, результаты не выдумывались.
+- **Известные ограничения:** классификация по IP/DNS не гарантирует точную
+  маршрутизацию всех RU-сайтов при DoH/DoT, ECH, общих CDN IP и геозависимом
+  DNS; неизвестный IPv6 и shared RU/non-RU IP идут через B. Виртуальный DNS в
+  split-режиме идёт через B, включая RU-имена. Клиентский пресет `[ru]` и
+  `action: direct` должны быть выключены. B обязан иметь собственный
+  `egress`-контроль; DNS rebinding закрывается проверкой B на фактическом IP.
+- **Гейты:** `cargo fmt --all --check` и
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` зелёные;
+  серверный suite (27 существующих `e2e_tunnel` без зависшего baseline-теста +
+  все новые cascade-тесты и остальные серверные тесты) зелёный. Полный
+  workspace test на этой Windows-машине остаётся красным из-за двух
+  перечисленных baseline-дефектов; Linux/Windows CI и живые проверки не
+  подменялись оценками.

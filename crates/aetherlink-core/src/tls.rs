@@ -271,3 +271,59 @@ pub fn connect_tls(
         .map_err(|e| CoreError::TlsError(format!("client handshake: {e}")))?;
     Ok(stream)
 }
+
+/// Client TLS handshake with an overall deadline.
+///
+/// `connect_tls` relies on the socket timeouts armed by the caller; a peer
+/// that trickles one byte per timeout can stretch that per-syscall bound
+/// indefinitely. This variant re-arms short poll slices and checks one total
+/// deadline, and always clears the handshake timeouts before returning.
+pub fn connect_tls_with_timeout(
+    sock: TcpStream,
+    name: ServerName<'static>,
+    cfg: &Arc<ClientConfig>,
+    handshake_timeout: std::time::Duration,
+) -> Result<ClientTlsStream> {
+    let mut conn = ClientConnection::new(Arc::clone(cfg), name)
+        .map_err(|e| CoreError::TlsError(e.to_string()))?;
+    conn.set_buffer_limit(Some(256 * 1024));
+    let deadline = std::time::Instant::now() + handshake_timeout;
+    let mut stream = StreamOwned::new(conn, sock);
+    let outcome = loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break Err(CoreError::TlsError(format!(
+                "client handshake: overall deadline {handshake_timeout:?} exceeded"
+            )));
+        }
+        let poll = remaining.min(std::time::Duration::from_millis(100));
+        let _ = stream.get_ref().set_read_timeout(Some(poll));
+        let _ = stream.get_ref().set_write_timeout(Some(poll));
+        match stream.conn.complete_io(&mut stream.sock) {
+            Ok(_) => {
+                if !stream.conn.is_handshaking() {
+                    break Ok(());
+                }
+            }
+            Err(e) => {
+                if std::time::Instant::now() >= deadline {
+                    break Err(CoreError::TlsError(format!(
+                        "client handshake: overall deadline {handshake_timeout:?} exceeded"
+                    )));
+                }
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) {
+                    break Err(CoreError::TlsError(format!("client handshake: {e}")));
+                }
+            }
+        }
+    };
+    let _ = stream.get_ref().set_read_timeout(None);
+    let _ = stream.get_ref().set_write_timeout(None);
+    outcome?;
+    Ok(stream)
+}

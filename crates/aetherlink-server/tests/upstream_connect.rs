@@ -10,8 +10,8 @@ use aetherlink_server::config::UpstreamConfig;
 const PSK: &str = "secret-for-outbound-A-to-B-test-123";
 
 fn roundtrip(sni: &str, psk: &str, ca: Option<String>) -> bool {
-    let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-        .expect("test identity");
+    let identity =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("test identity");
     let pem = identity.cert.pem();
     let cert = rustls::pki_types::CertificateDer::from(identity.cert.der().to_vec());
     let cfg = Arc::new(
@@ -44,10 +44,21 @@ fn verified_tls_and_correct_psk_establish_independent_session() {
 
 #[test]
 fn wrong_psk_fails_even_when_tls_is_trusted() {
-    assert!(!roundtrip("localhost", "this-psk-is-wrong-but-long-enough", None));
+    assert!(!roundtrip(
+        "localhost",
+        "this-psk-is-wrong-but-long-enough",
+        None
+    ));
 }
 
 #[test]
 fn wrong_sni_fails_even_when_psk_is_correct() {
     assert!(!roundtrip("other.example", PSK, None));
+}
+
+#[test]
+fn wrong_ca_fails_even_when_psk_and_sni_are_correct() {
+    let other =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("other CA");
+    assert!(!roundtrip("localhost", PSK, Some(other.cert.pem())));
 }

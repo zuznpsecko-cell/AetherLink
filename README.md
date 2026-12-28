@@ -22,6 +22,52 @@ The server reads its TLS key as PKCS#8 (`BEGIN PRIVATE KEY`), PKCS#1
 (`BEGIN RSA PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`). If the listener
 dies, the host exits with code 1 so systemd restarts it (DEC-024).
 
+## Optional RU split-egress cascade (A → B)
+
+Without `server.cascade` the server keeps the original direct-only behaviour.
+With it, clients still connect **only to server A**; A sends classified RU
+flows out from A and sends everything else over an independent TLS+AUTH
+AetherLink session to server B, which is an ordinary direct server (no
+`cascade` block, its own PSK and certificate). A does not create a TUN or
+change host routes for A→B. The A→B session is lazy, one per authenticated
+client session, with bounded queues/backoff and no raw-ciphertext forwarding.
+
+```yaml
+# A: existing server fields plus:
+server:
+  cascade:
+    mode: ru_direct_other_upstream
+    upstream:
+      server_addr: "b.example.com:443"
+      outer_sni: "b.example.com"
+      psk: "<separate A-B secret, >=16 bytes, not the client PSK>"
+      # ca_pem: "<inline PEM trust anchor>"  # optional; system roots otherwise
+    # upstream_* outrank direct_* and the RU preset:
+    direct_cidrs: []
+    upstream_cidrs: []
+    direct_domains: []
+    upstream_domains: []
+```
+
+See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` for the operator
+notes. In split mode A's blocklist is enforced before path selection and
+virtual DNS (`10.255.0.1:53`) is forwarded through B (including RU names), so
+DNS egress is B, not A. The client must keep full tunnel/DNS as usual, point
+only at A, and **disable `routing.presets: [ru]` and `action: direct` rules**:
+those bypass A on the device and are a different feature.
+
+Classification is per OPEN and never changes for a live flow: explicit
+overrides, then verified TTL-bound DNS observations of that client session
+(`.ru`/`.su`/`.рф`/etc. and the RU IP snapshot), with unknown IPv4 falling back
+to the snapshot and unknown IPv6 to B. A shared IP observed with both RU and
+non-RU names goes to B. DoH/DoT, ECH and shared CDN IPs mean this is **not a
+guarantee for all RU websites**; exact per-domain routing would need a
+separate protocol/metadata design. Egress policy remains mandatory on A and
+B (private/metadata targets are refused). If B is down, slow or rejects the
+credentials, only flows assigned to B are closed — they are never sent direct
+through A; RU flows keep working and new B flows retry after bounded backoff.
+Local two-server E2E is green; live two-VPS verification is **PENDING**.
+
 ## GUI client (Windows + Linux, Avalonia)
 
 Tray icon + main window (status/egress IP, endpoint profiles, routing rules,
@@ -198,15 +244,15 @@ duplicate titles, no tunnel markers).
 |----------|------------|
 | `docs/STATUS.md` | Current state by phase, test counts, next steps |
 | `docs/LIVE_ISSUES.md` | Live-run journal: open and closed problems with evidence |
-| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-029; proposed cascade DEC-030 |
+| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-030 (cascade accepted for local E2E; live pending) |
 | `docs/DEPLOY_UBUNTU.md` | Server on Ubuntu: certificate, systemd, troubleshooting |
 | `docs/FALLBACK_SITE.md` | The G2 fallback site: pages, routing, indexing checklist |
 | `docs/WINDOWS_GUI.md` | Windows GUI: usage, endpoint profiles, TDD log |
 | `docs/ANDROID.md` | Android: build, current limitations, TDD log |
 | `docs/LIVE_W4.md` | Live Windows runbook (W4) and its results |
-| `PLAN_CASCADE_SPLIT_TDD.md` | Opt-in RU-direct-on-A / other-via-B cascade plan; bridge not implemented |
-| `docs/CASCADE_PROGRESS.md` | TDD progress and blocked Rust checks for the cascade |
-| `docs/CASCADE_ISSUES.md` | Review checklist for the agent with a Rust toolchain |
+| `PLAN_CASCADE_SPLIT_TDD.md` | Opt-in RU-direct-on-A / other-via-B cascade contract, status and live-PENDING checklist |
+| `docs/CASCADE_PROGRESS.md` | Cascade TDD journal: baseline failures, implementation and actual gate results |
+| `docs/CASCADE_ISSUES.md` | Remaining cascade limitations, live checks and baseline defects |
 | `PLAN_*.md` | Other plans (status banner at the top of each); `PLAN_TDD.md` is historical |
 
 ## License

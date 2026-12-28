@@ -1,34 +1,46 @@
 # AetherLink v1.5 — Implementation Status
 
-_Last Updated: 2026-12-28 (добавлен план опционального RU-каскада; реализация не начата)._
+_Last Updated: 2026-12-28 (опциональный RU-каскад реализован и проверен локальными E2E; живая проверка на двух VPS — PENDING)._
 
 _Технические изменения предыдущего обновления (2026-12-22): управление потоком на скачивании,
 DEC-028; забытые UDP-потоки не блокируют новые соединения, DEC-029._
 
 ## Сейчас
 
-- **Гейты зелёные на `main`.** Каждый PR блокирующе проходит `cargo fmt --all --check`,
-  `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` на Linux
-  **и** Windows, `dotnet test` GUI, сборку .NET-хостов и контрактные скрипты (DEC-023).
-  Android-job собирает `.so` под 3 ABI, гоняет Kotlin L1 (Robolectric) и собирает APK;
-  `check_android_host.ps1` в контрактах. Не гейтится всё живое (TUN, VPS, устройство).
+- **Локальные гейты этой ветки.** `cargo fmt --all --check` и
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` зелёные;
+  полный `cargo test --locked --workspace --no-fail-fast` с исключением только
+  двух воспроизведённых baseline-дефектов (`connect_protected` на Windows и
+  зависание старого `infinite_fast_download_aborted_by_rst_immediately_allows_upload`)
+  зелёный. Без исключений локальный полный прогон остаётся красным по этим
+  дефектам, не связанным с каскадом; Linux CI в этой среде не запускался.
+  `.NET` GUI-тесты — 128 passed; контрактные скрипты и static-site check —
+  passed; Android target clippy для `aetherlink-ffi` — passed. Полные APK/
+  Kotlin L1 локально не запускались (нет JDK в PATH/стандартных путях).
+  Не гейтится всё живое (TUN, VPS, устройство).
 - **Живьём против VPS туннель работает** (Windows-клиент): DNS + TCP + HTTP, egress = VPS
   (`docs/LIVE_ISSUES.md`, §0). Открыт аплоад (§0m): фикс управления потоком в `main`,
   живой замер после него не делался.
-- **Каскад A→B пока не реализован:** подготовлены общий RU-классификатор,
-  parser конфигурации, transport-only коннектор, транслятор кадров и
-  DNS-коррелятор, но серверный путь ещё
-  direct-only; при `cascade` bind преднамеренно отказывает, чтобы не допустить
-  утечки. Rust-гейты здесь заблокированы отсутствием `cargo`/`rustc`;
-  [ход работ](CASCADE_PROGRESS.md), [риски](CASCADE_ISSUES.md),
-  [TDD-план](../PLAN_CASCADE_SPLIT_TDD.md).
+- **Каскад A→B реализован локально (DEC-030):** без `server.cascade` поведение
+  прежнее direct-only. С блоком клиент подключается только к A; RU-трафик
+  выходит напрямую с A, остальное — через независимую TLS+AUTH-сессию A→B.
+  Мост переводит OPEN/TCP DATA/UDP/ответы/FIN/RST/WINDOW_UPDATE между
+  независимыми mux-сессиями, использует bounded очереди/backpressure,
+  fail-closed при отказе/медленном B и переподключение с backoff. DNS в split
+  идёт через B и коррелируется только после проверенного ответа. E2E с двумя
+  локальными серверами (17 тестов, включая реальный `Server::bind`) зелёные;
+  [ход работ и гейты](CASCADE_PROGRESS.md), [ограничения и live-чеклист](CASCADE_ISSUES.md),
+  [TDD-план](../PLAN_CASCADE_SPLIT_TDD.md). Точная маршрутизация «всех сайтов
+  рунета» не гарантируется (DoH/общие IP/IPv6); живая проверка на двух VPS —
+  **PENDING**.
 - **Протокол v2** (DEC-014, DEC-016): ломающее изменение, клиент и сервер обновляются
   вместе; v1-пир получает отказ на байте preface.
 - **Платформы:** сервер — Linux/Windows; десктоп-клиент — Windows и Linux (Linux:
   TUN full tunnel + rollback + WiFi-hotspot share, GUI через `run_gui_ubuntu.sh`);
   Android — Rust-часть и Kotlin-хост готовы, профили подключений
   добавлены (DEC-013), на устройстве не проверено (`docs/ANDROID.md`).
-- Решения: DEC-001…DEC-029; DEC-030 (каскад) пока **proposed** в `docs/DECISIONS.md`.
+- Решения: DEC-001…DEC-030; DEC-030 (каскад) принят для локальной реализации
+  и E2E, живая L3-проверка — **PENDING**.
 
 ## Overview
 
@@ -103,6 +115,31 @@ DEC-028; забытые UDP-потоки не блокируют новые со
 - [x] P10 — отклонено владельцем 2026-12-03: «Connected» до egress не нужен, важна общая длительность connect
 - [ ] L3 matrix (clean/stale/wrong PSK, profile/GUID count, process count): **PENDING** — no VPS/config/client build in this environment
 - [ ] P9 — moved to `PLAN_IPHELPER_WINDOWS.md`
+
+### Phase 26: Optional RU split-egress cascade (DEC-030)
+
+- [x] Общий RU snapshot/классификатор в `aetherlink-core`; `RoutePolicy` и
+  TTL-bound DNS-корреляция на входящую сессию; классификация один раз на OPEN
+- [x] `CascadeSession` + `CascadeMux`: отдельная ленивая TLS+AUTH-сессия к B
+  на клиентскую сессию, без TUN/маршрутов A; перешифровка OPEN/DATA/UDP/ответов/
+  FIN/RST/WINDOW_UPDATE; независимые id/generation/ключи; анти-replay
+- [x] Bounded очереди/backpressure; переполнение/отказ/обрыв/неверные PSK/CA
+  закрывают только B-bound потоки, без direct fallback; RU-потоки живут;
+  backoff `200 ms…5 s`, общий дедлайн TLS/resolve и отдельный бюджет AUTH
+- [x] Blocklist A до выбора выхода и для DNS QNAME; egress A до B и B на
+  фактическом resolved IP; виртуальный DNS split идёт через B
+- [x] DNS-корреляция только после проверенного ответа B: flow id+generation,
+  txid, QNAME/QTYPE, CNAME/A, TTL, сжатие, ошибки/усечение/overflow
+- [x] `Server::bind` принимает валидный `cascade` (guard снят после зелёных
+  E2E/fail-closed); без блока старое direct-only поведение
+- [x] Тесты: `cascade_e2e.rs` (17), `cascade_config.rs` (6), `route_policy.rs`
+  (12), `cascade_dns.rs` (9), `cascade_mux.rs` (2), `upstream_connect.rs` (4);
+  существующий серверный suite без зависшего baseline-теста зелёный
+- [x] fmt/clippy/workspace-тесты (кроме двух baseline-дефектов), .NET 128,
+  контрактные скрипты, Android target clippy — см. `docs/CASCADE_PROGRESS.md`
+- [ ] Живая L3-проверка на двух VPS с сетевым capture — **PENDING**
+- [ ] Точная доменная маршрутизация при DoH/shared IP/ECH — отдельная фаза
+  (текущая IP/DNS-семантика не обещает «все сайты рунета»)
 
 ### Phase 22: CI gates (DEC-023)
 
@@ -239,6 +276,12 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
    live `Down → Up` switching, stale-state restore after kill, and PSK-free
    logs were not exercised on real servers; requires admin + VPS credentials
    (`docs/WINDOWS_GUI.md` §Ручная приёмка)
+6. **Cascade live L3** — локальные E2E зелёные, но публичный egress A/B,
+   отсутствие direct-fallback в capture при отказе B и поведение на реальных
+   VPS/DoH/shared IP не проверены: **PENDING** (`docs/CASCADE_ISSUES.md`).
+7. **Два baseline-дефекта тестов** — `connect_protected` (тип ошибки Windows)
+   и зависание `infinite_fast_download_aborted_by_rst_immediately_allows_upload`;
+   воспроизведены до изменений каскада и не исправлялись под результат.
 
 ## Next Steps
 
@@ -251,3 +294,6 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 5. ~~Linux TUN для десктоп-клиента~~ — сделано (TUN + rollback + WiFi-hotspot + GUI);
    остаётся живая проверка на машине пользователя.
 6. Phase T: TLS-fidelity hardening (DEC-012).
+7. Каскад: живая проверка A/B на двух VPS по чеклисту `docs/CASCADE_ISSUES.md`
+   (после неё можно убрать статус `PENDING`); отдельно решить два
+   baseline-дефекта тестов.

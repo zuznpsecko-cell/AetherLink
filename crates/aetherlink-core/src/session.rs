@@ -108,6 +108,201 @@ pub fn handshake_client(
     })
 }
 
+fn arm_client_socket(
+    sock: &std::net::TcpStream,
+    deadline: std::time::Instant,
+) -> Result<std::time::Duration> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "client handshake overall deadline exceeded",
+        )));
+    }
+    let poll = remaining.min(std::time::Duration::from_millis(100));
+    let _ = sock.set_read_timeout(Some(poll));
+    let _ = sock.set_write_timeout(Some(poll));
+    Ok(poll)
+}
+
+fn flush_client_writes(stream: &mut ClientTlsStream, deadline: std::time::Instant) -> Result<()> {
+    while stream.conn.wants_write() {
+        arm_client_socket(stream.get_ref(), deadline)?;
+        match stream.conn.write_tls(&mut stream.sock) {
+            Ok(0) => {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "client tls write returned 0",
+                )));
+            }
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "client handshake overall deadline exceeded",
+                    )));
+                }
+            }
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+    }
+    Ok(())
+}
+
+fn write_client_plain(
+    stream: &mut ClientTlsStream,
+    mut plain: &[u8],
+    deadline: std::time::Instant,
+) -> Result<()> {
+    while !plain.is_empty() {
+        flush_client_writes(stream, deadline)?;
+        arm_client_socket(stream.get_ref(), deadline)?;
+        match stream.conn.writer().write(plain) {
+            Ok(0) => {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "client tls writer returned 0",
+                )));
+            }
+            Ok(n) => plain = &plain[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "client handshake overall deadline exceeded",
+                    )));
+                }
+            }
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+    }
+    flush_client_writes(stream, deadline)
+}
+
+fn read_client_plain_exact(
+    stream: &mut ClientTlsStream,
+    buf: &mut [u8],
+    deadline: std::time::Instant,
+) -> Result<()> {
+    let mut off = 0;
+    while off < buf.len() {
+        match stream.conn.reader().read(&mut buf[off..]) {
+            Ok(0) => {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client auth handshake eof",
+                )));
+            }
+            Ok(n) => off += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+        if off >= buf.len() {
+            break;
+        }
+        flush_client_writes(stream, deadline)?;
+        arm_client_socket(stream.get_ref(), deadline)?;
+        match stream.conn.read_tls(&mut stream.sock) {
+            Ok(0) => {
+                return Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client auth handshake eof",
+                )));
+            }
+            Ok(_) => {
+                stream.conn.process_new_packets().map_err(|e| {
+                    CoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                })?;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "client handshake overall deadline exceeded",
+                    )));
+                }
+            }
+            Err(e) => return Err(CoreError::Io(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Client side AUTH with one overall deadline for the whole exchange.
+///
+/// Unlike [`handshake_client`], a peer trickling bytes cannot extend the
+/// budget one socket timeout at a time. The caller clears/re-arms socket
+/// timeouts after this returns (the upstream worker sets its own poll).
+pub fn handshake_client_with_deadline(
+    stream: &mut ClientTlsStream,
+    psk: &[u8],
+    nonce: &ClientNonce,
+    deadline: std::time::Instant,
+) -> Result<ClientSession> {
+    if psk.is_empty() {
+        return Err(CoreError::AuthError("empty psk".to_string()));
+    }
+    let token = auth::generate_auth_token(psk, nonce);
+    let frame = Frame::auth(*nonce, token);
+    let payload = frame.serialize_payload();
+    let header = FrameHeader {
+        length: payload.len() as u32,
+        frame_type: FrameType::Auth,
+        flags: 0,
+        stream_id: 0,
+        sequence: 0,
+        generation: 0,
+    };
+    let mut out = Vec::with_capacity(1 + aetherlink_frame::FRAME_HEADER_SIZE + payload.len());
+    out.push(PROTOCOL_VERSION);
+    let mut hb = BytesMut::new();
+    header.encode(&mut hb);
+    out.extend_from_slice(&hb);
+    out.extend_from_slice(&payload);
+    write_client_plain(stream, &out, deadline)?;
+
+    let mut reply = [0u8; 33];
+    read_client_plain_exact(stream, &mut reply, deadline)?;
+    if reply[32] != AUTH_OK {
+        return Err(CoreError::AuthError("server rejected auth".to_string()));
+    }
+    let mut server_nonce = [0u8; 32];
+    server_nonce.copy_from_slice(&reply[..32]);
+    let keys = SessionKeys::new_with_salt(psk, &session_salt(nonce, &server_nonce));
+    Ok(ClientSession {
+        mux: MuxManager::new(),
+        keys,
+    })
+}
+
 /// Server side: check PREFACE + AUTH, verify token, enforce nonce
 /// uniqueness, reply with server nonce, derive (swapped) keys.
 ///

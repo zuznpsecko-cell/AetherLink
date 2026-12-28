@@ -1572,32 +1572,89 @@ did not reconnect either: the tunnel looked healthy and opened nothing new.
 
 ---
 
-## DEC-030 (proposed): Optional RU split-egress cascade
+## DEC-030: Optional RU split-egress cascade
 
 **Date:** 2026-12-28
 
-**Status:** Proposed; outbound A→B bridge not implemented
+**Status:** Accepted for the local implementation and two-server E2E; live
+two-VPS verification remains **PENDING**. Supersedes the proposed draft in
+commit `8b1fab4`.
 
 ### Contract
 
-Without `server.cascade`, existing direct server egress is unchanged. With
-split mode, the client talks to A only. A routes recognised RU flows directly
-from A and all remaining flows via one authenticated AetherLink server B. B
-must run without cascade. A lost B session MUST NOT fall back to direct for
-B-assigned flows; existing RU flows continue. The client `ru` bypass preset
-must be off: it means direct from the client, not direct from A.
+Without `server.cascade`, existing direct server egress is unchanged: no
+outbound B connection, no TUN and no host route change. With split mode, the
+client talks to A only. A routes recognised RU flows directly from A and all
+remaining flows via one authenticated AetherLink server B. B runs as an
+ordinary direct server with its own certificate and PSK and must not have a
+`cascade` block. A lost B session MUST NOT fall back to direct for B-assigned
+flows; existing RU flows continue. The client `ru` bypass preset and
+`action: direct` rules must be off: they bypass A on the device, not choose
+the A/B exit.
 
-With current client OPEN frames the server sees IP/port, not an unambiguous
-website name. The proposed policy uses per-inbound-session validated tunneled
-DNS observations (TTL-bound) before an IPv4 RU snapshot fallback. Any shared
-IP observed for both RU and non-RU domains goes to B. Explicit upstream
-exceptions outrank direct exceptions. Unknown IPv6 goes to B. DoH, CDN/shared
-IP and geo-dependent DNS prevent a universal guarantee about all RU websites;
-accurate domain routing would require additional per-flow metadata and its own
-protocol/compatibility decision. In split mode virtual DNS is forwarded via B,
-including RU names; this makes DNS egress B, not A.
+Classification is fixed once per TCP stream / UDP flow at OPEN. Explicit
+operator overrides apply first (`upstream_*` beats `direct_*`), then
+TTL-bound DNS observations from the same authenticated client session, then
+the shared Russian IPv4 allocation snapshot. Any IP observed with both RU and
+non-RU names goes to B; expired observations fall back to the IP snapshot.
+Unknown IPv6 and unknown non-RU IPv4 go to B. A shared IP, DoH/DoT, ECH or
+geo-dependent DNS prevents a universal guarantee for all RU websites; exact
+per-domain routing would require additional per-flow metadata and its own
+protocol/compatibility decision. In split mode virtual DNS
+(`10.255.0.1:53`) is forwarded via B, including RU names; DNS egress is B,
+not A. A still enforces its blocklist on DNS QNAMEs and OPEN targets before
+forwarding.
 
-### TDD implementation
+### Implementation (2026-12-28)
 
-See `PLAN_CASCADE_SPLIT_TDD.md` and `docs/CASCADE_PROGRESS.md`. This proposal
-is **not** a declaration that the feature is available or verified.
+- `aetherlink-server::cascade::CascadeSession` owns one per-client-session
+  classifier (`RoutePolicy` + `DnsCorrelation`) and lazily spawns one
+  `cascade-B` worker per incoming authenticated session. The worker owns the
+  independent TLS+AUTH connection and `CascadeMux`; it never touches a TUN or
+  host routes. `Server::bind` now accepts a validated `cascade` block.
+- Frames are decrypted on A, re-encrypted on B and the reverse; raw ciphertext
+  is never forwarded. `CascadeMux` maps inbound `(id, generation)` to B's
+  independently allocated id/generation and uses each session's own keys,
+  sequence numbers and anti-replay windows. OPEN, TCP DATA, UDP datagrams,
+  replies, FIN (empty DATA), RST and WINDOW_UPDATE are translated. Late or
+  stale B replies are dropped before reaching a new incarnation.
+- Command and event queues are bounded (`256` each). The inbound loop only
+  uses `try_send` toward B and drains verified events non-blockingly; on a
+  full/disconnected queue the B session is dropped and only its bound flows
+  are closed (TCP gets an empty-DATA FIN, UDP is forgotten). New B flows
+  during backoff are refused, never sent direct. Reconnect backoff is
+  exponential `200 ms … 5 s`. B's connect has a 10 s overall budget, DNS
+  resolution runs under a deadline, and AUTH has a separate 5 s budget so a
+  wrong PSK against the real static-fallback server closes promptly.
+- A's egress policy is checked before forwarding a literal IP to B; domain
+  targets are resolved and checked on A's B worker before OPEN is sent.
+  B independently applies its own egress policy to the address it actually
+  dials (including DNS rebinding), so both servers must keep egress enabled.
+  A DNS observation is recorded only after B's TLS+AEAD reply was verified
+  and parsed with matching flow id+generation, txid, QNAME/QTYPE, A/CNAME
+  chain and TTL. Malformed, truncated, NXDOMAIN, unrelated-address and
+  expired replies never classify; pending overflow invalidates the session
+  classifier to B.
+
+### Verification and limitations
+
+- Local two-server E2E: `server/tests/cascade_e2e.rs` (17 tests) covers
+  RU→A and non-RU→B, TCP/UDP/DNS, multiple clients with the same id, large
+  transfers, FIN/RST, recycled id/generation, B offline/recovery, B
+  disconnect, wrong PSK/CA, private-egress denial on A and B, blocked DNS,
+  slow-B handshake with queue overflow, WINDOW_UPDATE translation, and the
+  real `Server::bind` config path.
+- Unit/integration: `route_policy.rs` (12), `cascade_dns.rs` (9),
+  `cascade_config.rs` (6), `cascade_mux.rs` (2), `upstream_connect.rs` (4).
+  `cargo fmt --all --check` and workspace clippy with `-D warnings` pass.
+- On the authoring Windows machine the full workspace test gate still hits
+  two pre-existing baseline defects reproduced before this change:
+  `aetherlink-client::connect_protected` expects a `PlatformError` where
+  Windows returns a TLS timeout error, and the server E2E test
+  `infinite_fast_download_aborted_by_rst_immediately_allows_upload` hangs
+  even in isolation. The remaining server suite (including all cascade E2E)
+  passes. Live two-VPS capture of egress A/B and B-failure fail-closed is
+  **PENDING**.
+- Loopback DNS observations are kept as a path hint for local E2E; they do
+  not bypass egress policy, which still refuses private/metadata targets
+  unless explicitly allowed by the operator.
