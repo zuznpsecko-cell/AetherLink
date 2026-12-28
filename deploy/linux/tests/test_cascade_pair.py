@@ -90,6 +90,13 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same address"):
             node.validate_addresses("203.0.113.20", "203.0.113.20")
 
+    def test_source_must_match_published_branch(self):
+        responses = ["arena/example", "f" * 40, "tracked files", "e" * 40 + "\trefs/heads/arena/example"]
+        with mock.patch.object(controller, "git", side_effect=responses), \
+             mock.patch.object(controller.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(ValueError, "origin branch"):
+                controller.pinned_source()
+
     def test_ssh_never_exposes_remote_secret_errors(self):
         failure = subprocess.CompletedProcess([], 1, stdout="psk: SUPERSECRET", stderr="SUPERSECRET")
         with mock.patch.object(controller.subprocess, "run", return_value=failure) as call:

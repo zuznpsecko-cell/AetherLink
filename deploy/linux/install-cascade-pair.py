@@ -53,8 +53,11 @@ def pinned_source():
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch):
         raise ValueError("checkout a named branch before installing")
     head = git("rev-parse", "HEAD")
-    if git("status", "--porcelain"):
-        raise ValueError("commit and push the pair installer first; local checkout is dirty")
+    # Untracked test caches or notes do not affect the deployed commit; edits
+    # to tracked code must be committed before pinning a version.
+    if subprocess.run(["git", "-C", str(REPO), "diff", "--quiet", "HEAD"]).returncode:
+        raise ValueError("commit and push tracked changes before deployment")
+    git("ls-files", "--error-unmatch", "deploy/linux/install-cascade-pair.py", "deploy/linux/cascade-node.py")
     remote = git("ls-remote", "origin", "refs/heads/" + branch).split()
     if not remote or remote[0] != head:
         raise ValueError("origin branch must point at the local HEAD before deployment")
