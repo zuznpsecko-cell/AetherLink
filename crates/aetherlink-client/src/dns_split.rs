@@ -18,109 +18,12 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use once_cell::sync::Lazy;
-
 use crate::routing::{Action, Ruleset};
 use crate::Result;
 
-/// Domain suffixes that belong to the `ru` preset (wire form, lowercase).
-///
-/// The `xn--` entries are punycode for `.рф`, `.москва` and `.мск`: DNS names
-/// on the wire never carry Cyrillic, so matching the Unicode suffix would
-/// never hit.
-pub const RU_SUFFIXES: &[&str] = &[
-    ".ru",
-    ".su",
-    ".xn--p1ai",
-    ".moscow",
-    ".xn--80adxhks",
-    ".xn--j1adp",
-];
-
-/// Russian services that live outside the Russian country-code TLDs.
-pub const RU_DOMAINS: &[&str] = &["yandex.com", "yandex.net", "vk.com"];
-
-/// Embedded RIR allocations (`CC0 1.0`, see the file header).
-const RU_IPV4_BLOCKS: &str = include_str!("../data/ru.ipv4");
-
-/// Sorted, merged inclusive IPv4 ranges of the RU preset.
-static RU_IPV4: Lazy<Vec<(u32, u32)>> = Lazy::new(|| merge_blocks(parse_blocks(RU_IPV4_BLOCKS)));
-
-/// Parse CIDR lines, ignoring comments and anything malformed.
-fn parse_blocks(text: &str) -> Vec<(u32, u32)> {
-    let mut blocks = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((base, prefix)) = line.split_once('/') else {
-            continue;
-        };
-        let Ok(base) = base.parse::<Ipv4Addr>() else {
-            continue;
-        };
-        let Ok(prefix) = prefix.parse::<u8>() else {
-            continue;
-        };
-        if prefix > 32 {
-            continue;
-        }
-        let mask = if prefix == 0 {
-            0
-        } else {
-            u32::MAX << (32 - prefix)
-        };
-        let lo = u32::from(base) & mask;
-        blocks.push((lo, lo | !mask));
-    }
-    blocks
-}
-
-/// Sort and coalesce touching/overlapping ranges for binary search.
-fn merge_blocks(mut blocks: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
-    blocks.sort_unstable();
-    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(blocks.len());
-    for (lo, hi) in blocks {
-        match merged.last_mut() {
-            Some((_, last_hi)) if lo <= last_hi.saturating_add(1) => {
-                if hi > *last_hi {
-                    *last_hi = hi;
-                }
-            }
-            _ => merged.push((lo, hi)),
-        }
-    }
-    merged
-}
-
-/// Whether `ip` is inside the embedded Russian allocation list.
-#[must_use]
-pub fn ru_ip_contains(ip: Ipv4Addr) -> bool {
-    let value = u32::from(ip);
-    RU_IPV4
-        .binary_search_by(|(lo, hi)| {
-            if value < *lo {
-                std::cmp::Ordering::Greater
-            } else if value > *hi {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
-
-/// Whether `name` matches the RU domain part of the preset.
-#[must_use]
-pub fn ru_name_matches(name: &str) -> bool {
-    RU_DOMAINS
-        .iter()
-        .any(|domain| name.eq_ignore_ascii_case(domain))
-        || RU_SUFFIXES
-            .iter()
-            .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
-}
+// The client and server share exactly the same RU snapshot/classifier.
+// This client module keeps the historical public paths for existing hosts/tests.
+pub use aetherlink_core::ru::{ru_ip_contains, ru_name_matches, RU_DOMAINS, RU_SUFFIXES};
 
 /// Whether a `/32` direct route for `ip` makes sense.
 ///

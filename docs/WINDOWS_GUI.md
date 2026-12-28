@@ -57,7 +57,7 @@ Windows с IPv6, включая DNS и аварийное восстановле
 Пресет работает только при захваченном физическом шлюзе (обычный запуск
 на Windows); без него имена остаются в туннеле.
 
-Данные списка: `crates/aetherlink-client/data/ru.ipv4`, источник
+Данные списка: `crates/aetherlink-core/data/ru.ipv4`, источник
 `ipverse/country-ip-blocks` (CC0 1.0). Обновление — скачать
 `country/ru/ipv4-aggregated.txt` и пересобрать файл с тем же заголовком.
 

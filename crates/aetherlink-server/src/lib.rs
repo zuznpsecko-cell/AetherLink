@@ -7,13 +7,17 @@ pub mod accept;
 pub mod auth;
 pub mod blocklist;
 pub mod config;
+pub mod cascade_mux;
 pub mod debug;
 pub mod dns;
+pub mod dns_observe;
 pub mod egress;
 pub mod fallback;
 pub mod pool;
 pub mod relay;
+pub mod route_policy;
 pub mod static_site;
+pub mod upstream;
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
@@ -70,6 +74,13 @@ impl Server {
     /// No socket serves until `serve_once`/`serve_forever` runs: `bind`
     /// only proves the config works (address, cert files, static root).
     pub fn bind(&self) -> Result<ServerListener> {
+        // Parsing the opt-in config before the outbound bridge is integrated
+        // must never silently run it as direct-only (that leaks B-bound flows).
+        if self.config.cascade.is_some() {
+            return Err(ServerError::ConfigError(
+                "cascade bridge is not yet implemented; refusing to serve".to_string(),
+            ));
+        }
         let addr: SocketAddr = self
             .config
             .listen

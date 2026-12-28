@@ -1569,3 +1569,35 @@ did not reconnect either: the tunnel looked healthy and opened nothing new.
 - Tests: `mux/tests/udp_dns.rs`, `client/tests/client_downlink.rs`,
   `server/tests/e2e_tunnel.rs`, and 5000 DNS queries followed by a TCP
   connection in `ffi/tests/client_server.rs`.
+
+---
+
+## DEC-030 (proposed): Optional RU split-egress cascade
+
+**Date:** 2026-12-28
+
+**Status:** Proposed; outbound A→B bridge not implemented
+
+### Contract
+
+Without `server.cascade`, existing direct server egress is unchanged. With
+split mode, the client talks to A only. A routes recognised RU flows directly
+from A and all remaining flows via one authenticated AetherLink server B. B
+must run without cascade. A lost B session MUST NOT fall back to direct for
+B-assigned flows; existing RU flows continue. The client `ru` bypass preset
+must be off: it means direct from the client, not direct from A.
+
+With current client OPEN frames the server sees IP/port, not an unambiguous
+website name. The proposed policy uses per-inbound-session validated tunneled
+DNS observations (TTL-bound) before an IPv4 RU snapshot fallback. Any shared
+IP observed for both RU and non-RU domains goes to B. Explicit upstream
+exceptions outrank direct exceptions. Unknown IPv6 goes to B. DoH, CDN/shared
+IP and geo-dependent DNS prevent a universal guarantee about all RU websites;
+accurate domain routing would require additional per-flow metadata and its own
+protocol/compatibility decision. In split mode virtual DNS is forwarded via B,
+including RU names; this makes DNS egress B, not A.
+
+### TDD implementation
+
+See `PLAN_CASCADE_SPLIT_TDD.md` and `docs/CASCADE_PROGRESS.md`. This proposal
+is **not** a declaration that the feature is available or verified.

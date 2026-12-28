@@ -4,6 +4,7 @@
 //! authentication, and integration with multiplexing and network stack.
 
 pub mod config;
+pub mod ru;
 pub mod session;
 pub mod tls;
 

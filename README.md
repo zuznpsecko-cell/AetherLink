@@ -198,13 +198,16 @@ duplicate titles, no tunnel markers).
 |----------|------------|
 | `docs/STATUS.md` | Current state by phase, test counts, next steps |
 | `docs/LIVE_ISSUES.md` | Live-run journal: open and closed problems with evidence |
-| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-029 |
+| `docs/DECISIONS.md` | Architecture decisions DEC-001…DEC-029; proposed cascade DEC-030 |
 | `docs/DEPLOY_UBUNTU.md` | Server on Ubuntu: certificate, systemd, troubleshooting |
 | `docs/FALLBACK_SITE.md` | The G2 fallback site: pages, routing, indexing checklist |
 | `docs/WINDOWS_GUI.md` | Windows GUI: usage, endpoint profiles, TDD log |
 | `docs/ANDROID.md` | Android: build, current limitations, TDD log |
 | `docs/LIVE_W4.md` | Live Windows runbook (W4) and its results |
-| `PLAN_*.md` | Plans (status banner at the top of each); `PLAN_TDD.md` is historical |
+| `PLAN_CASCADE_SPLIT_TDD.md` | Opt-in RU-direct-on-A / other-via-B cascade plan; bridge not implemented |
+| `docs/CASCADE_PROGRESS.md` | TDD progress and blocked Rust checks for the cascade |
+| `docs/CASCADE_ISSUES.md` | Review checklist for the agent with a Rust toolchain |
+| `PLAN_*.md` | Other plans (status banner at the top of each); `PLAN_TDD.md` is historical |
 
 ## License
 
