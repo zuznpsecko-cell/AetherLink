@@ -4,6 +4,7 @@
 Run from the checkout on an admin Linux machine, not on B. SSH host keys must
 already be verified; SSH user needs passwordless sudo. No DNS name is required:
 by default B uses its public IPv4 address as TLS SNI and certificate IP SAN.
+With a TTY, run without flags to answer all questions before installation.
 """
 import argparse
 import json
@@ -38,14 +39,24 @@ def deploy(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--b-ssh", required=True, help="SSH user@host for B")
-    parser.add_argument("--b-address", required=True, help="B public IPv4 or DNS address used by A")
+    parser.add_argument("--b-ssh", help="SSH user@host for B (prompted on TTY)")
+    parser.add_argument("--b-address", help="B public IPv4 or DNS address used by A")
     parser.add_argument("--b-sni", help="certificate SAN (default: B address; IP is supported)")
-    parser.add_argument("--bundle", required=True, help="new local secret handoff file (0600)")
-    parser.add_argument("--configure-only", action="store_true", help="use an existing direct-only B; skip install")
+    parser.add_argument("--bundle", help="new local secret handoff file (0600)")
+    parser.add_argument("--configure-only", action="store_true", default=None, help="use an existing direct-only B; skip install")
+    parser.add_argument("--yes", action="store_true", help="skip confirmation (required when no TTY)")
     args = parser.parse_args()
     try:
+        common.collect_inputs(args, "b")
+        bundle = Path(args.bundle).expanduser()
+        if bundle.exists() or bundle.is_symlink():
+            raise ValueError("bundle already exists; choose a new path (do not overwrite secrets)")
+        if not common.confirm_plan(args, "b"):
+            print("Отменено: установка B не запускалась.")
+            return
         deploy(args)
+    except (EOFError, KeyboardInterrupt):
+        parser.exit(130, "Отменено: установка B не запускалась.\n")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         # Remote errors are redacted by the common SSH transport.
         parser.exit(1, f"B install: {exc}\n")

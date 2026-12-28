@@ -39,6 +39,85 @@ def ssh_target(value):
     return value
 
 
+def collect_inputs(args, role, *, interactive=None, ask=None):
+    """Collect all public inputs before any SSH/install side effects.
+
+    CLI flags pre-fill fields; missing fields are prompted only on a TTY.
+    Never prompt for PSKs, private keys, or SSH passwords.
+    """
+    if role not in ("a", "b"):
+        raise ValueError("expected role a or b")
+    tty = sys.stdin.isatty() if interactive is None else interactive
+    read = input if ask is None else ask
+    mode = getattr(args, "configure_only", None)
+    if mode is None:
+        if tty and not getattr(args, "yes", False):
+            while True:
+                choice = read("Режим: [1] установить сервер, [2] только настроить существующий [1]: ").strip()
+                if choice in ("", "1"):
+                    mode = False
+                    break
+                if choice == "2":
+                    mode = True
+                    break
+                print("Введите 1 или 2.")
+        else:
+            mode = False
+        args.configure_only = mode
+
+    def field(name, label, validate, default=None):
+        value = getattr(args, name, None)
+        if not tty and not value and name.endswith("_sni"):
+            value = default  # Optional SNI defaults to the address in CLI mode.
+        while not value:
+            if not tty:
+                raise ValueError(f"передайте --{name.replace('_', '-')} (или запустите в терминале)")
+            value = read(f"{label}{f' [{default}]' if default else ''}: ").strip() or default
+            if not value:
+                print("Это поле обязательно.")
+        while True:
+            try:
+                validate(value)
+                setattr(args, name, value)
+                return value
+            except ValueError as exc:
+                if not tty:
+                    raise
+                print(f"Неверное значение: {exc}")
+                value = read(f"{label}{f' [{default}]' if default else ''}: ").strip() or default
+
+    prefix = role
+    field(f"{prefix}_ssh", f"SSH пользователь@адрес сервера {prefix.upper()}", ssh_target)
+    address = field(f"{prefix}_address", f"Публичный IP или DNS сервера {prefix.upper()}", valid_host)
+    field(f"{prefix}_sni", "Имя TLS (SNI, для IP оставьте как есть)", valid_host, address)
+    def bundle_path(value):
+        if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("путь содержит управляющие символы")
+
+    field("bundle", "Путь к секретному handoff-файлу B", bundle_path, "~/b.cascade-b.json")
+    return args
+
+
+def confirm_plan(args, role, *, interactive=None, ask=None, b_target=None):
+    """Show the whole plan, then require explicit approval before mutation."""
+    tty = sys.stdin.isatty() if interactive is None else interactive
+    read = input if ask is None else ask
+    print(f"\nПлан для сервера {role.upper()}:")
+    print(f"  режим: {'настроить существующий сервер' if args.configure_only else 'установить и настроить'}")
+    print(f"  SSH: {getattr(args, role + '_ssh')}")
+    print(f"  endpoint: {getattr(args, role + '_address')}:443")
+    print(f"  TLS SNI: {getattr(args, role + '_sni')}")
+    print(f"  handoff-файл B: {args.bundle} (содержит PSK B; не показывать и не коммитить)")
+    if b_target:
+        print(f"  next hop B: {b_target} (PSK скрыт)")
+        print("  политика: RU выходит с A, остальное через B; при отказе B — без direct fallback")
+    if getattr(args, "yes", False):
+        return True
+    if not tty:
+        raise ValueError("без терминала добавьте --yes после передачи всех параметров")
+    return read("Начать автоматическую установку? Введите yes: ").strip().lower() in ("yes", "да")
+
+
 def git(*args):
     return subprocess.check_output(["git", "-C", str(REPO), *args], text=True).strip()
 

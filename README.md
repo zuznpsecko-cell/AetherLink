@@ -53,7 +53,8 @@ server:
 
 See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` for operator
 notes and the separate `deploy/linux/install-cascade-b.py` and
-`install-cascade-a.py` scripts. In split mode A's blocklist is enforced before path selection and
+`install-cascade-a.py` scripts (interactive by default: enter connection details,
+review the plan, then confirm). In split mode A's blocklist is enforced before path selection and
 virtual DNS (`10.255.0.1:53`) is forwarded through B (including RU names), so
 DNS egress is B, not A. The client must keep full tunnel/DNS as usual, point
 only at A, and **disable `routing.presets: [ru]` and `action: direct` rules**:

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline regression tests for the two-node installer (no root, SSH or VPS)."""
 import importlib.util
+import io
 import json
 import pathlib
+from contextlib import redirect_stdout
 import subprocess
 import sys
 import tempfile
@@ -85,6 +87,73 @@ class CascadeConfigTests(unittest.TestCase):
 
 
 class ControllerTests(unittest.TestCase):
+    def test_interactive_b_collects_every_field_then_confirmation(self):
+        answers = iter(["2", "ubuntu@203.0.113.20", "203.0.113.20", "", "", "yes"])
+        args = SimpleNamespace(b_ssh=None, b_address=None, b_sni=None, bundle=None,
+                               configure_only=None, yes=False)
+        prompts = []
+        def ask(text):
+            prompts.append(text)
+            return next(answers)
+        controller.collect_inputs(args, "b", interactive=True, ask=ask)
+        self.assertTrue(args.configure_only)
+        self.assertEqual(args.b_sni, "203.0.113.20")
+        self.assertEqual(args.bundle, "~/b.cascade-b.json")
+        self.assertEqual(len(prompts), 5)
+        self.assertTrue(controller.confirm_plan(args, "b", interactive=True, ask=ask))
+
+    def test_interactive_a_plan_shows_b_endpoint_but_hides_psk(self):
+        answers = iter(["1", "ubuntu@203.0.113.10", "203.0.113.10", "", "", "no"])
+        args = SimpleNamespace(a_ssh=None, a_address=None, a_sni=None, bundle=None,
+                               configure_only=None, yes=False)
+        with redirect_stdout(io.StringIO()) as output:
+            controller.collect_inputs(args, "a", interactive=True, ask=lambda _: next(answers))
+            allowed = controller.confirm_plan(args, "a", interactive=True,
+                                              ask=lambda _: next(answers), b_target="203.0.113.20:443")
+        self.assertFalse(allowed)
+        self.assertFalse(args.configure_only)
+        self.assertIn("next hop B: 203.0.113.20:443", output.getvalue())
+        self.assertNotIn("outbound-secret-1234567890", output.getvalue())
+
+    def test_no_tty_requires_flags_and_yes_without_side_effects(self):
+        args = SimpleNamespace(a_ssh=None, a_address=None, a_sni=None, bundle=None,
+                               configure_only=None, yes=False)
+        with self.assertRaisesRegex(ValueError, "--a-ssh"):
+            controller.collect_inputs(args, "a", interactive=False)
+        args.a_ssh, args.a_address, args.bundle = "ubuntu@203.0.113.10", "203.0.113.10", "~/b.cascade-b.json"
+        controller.collect_inputs(args, "a", interactive=False)
+        with self.assertRaisesRegex(ValueError, "--yes"):
+            controller.confirm_plan(args, "a", interactive=False)
+        args.yes = True
+        self.assertTrue(controller.confirm_plan(args, "a", interactive=False))
+
+    def test_noninteractive_main_refuses_install_without_yes(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            spec = importlib.util.spec_from_file_location("install_b_headless", ROOT / "deploy/linux/install-cascade-b.py")
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+        with tempfile.TemporaryDirectory() as temp, \
+             mock.patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)), \
+             mock.patch.object(sys, "argv", ["install-cascade-b.py", "--b-ssh", "ubuntu@203.0.113.20",
+                                              "--b-address", "203.0.113.20", "--bundle", str(pathlib.Path(temp) / "b.cascade-b.json")]), \
+             mock.patch.object(controller, "install") as install:
+            with self.assertRaises(SystemExit) as error:
+                installer.main()
+            self.assertEqual(error.exception.code, 1)
+            install.assert_not_called()
+
+    def test_cancel_does_not_run_remote_installer(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            spec = importlib.util.spec_from_file_location("install_b_cancel", ROOT / "deploy/linux/install-cascade-b.py")
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py", "--b-ssh", "ubuntu@203.0.113.20",
+                                              "--b-address", "203.0.113.20", "--bundle", "~/b.cascade-b.json"]), \
+             mock.patch.object(controller, "confirm_plan", return_value=False), \
+             mock.patch.object(installer, "deploy") as deploy:
+            installer.main()
+            deploy.assert_not_called()
+
     def test_rejects_shell_injection_and_colliding_targets(self):
         for bad in ["ubuntu@x;id", "-oProxyCommand=evil", "user@host with spaces", "user@host/../other"]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
