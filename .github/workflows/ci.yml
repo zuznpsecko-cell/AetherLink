@@ -10,6 +10,7 @@ name: CI
 # rewritten on the runner (and builds stay reproducible).
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches:
       - main

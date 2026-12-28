@@ -2149,65 +2149,253 @@ fn infinite_fast_download_aborted_by_rst_immediately_allows_upload() {
         }
     }
 
-    // 2. Abort all 4 active downloads with `FrameType::Rst` and immediately
-    //    launch 4 parallel 128 KiB uploads over the SAME tunnel connection!
-    for &id in &dl_ids {
-        let rst_hdr = FrameHeader {
-            length: 16,
-            frame_type: FrameType::Rst,
-            flags: 0,
-            stream_id: id,
-            sequence: 0,
-            generation: 0,
-        };
-        wire_help::write_frame(&mut stream, &rst_hdr, &[0u8; 16]);
-        let _ = sess.mux.close(id);
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    struct Peer {
+        stream: aetherlink_core::tls::ClientTlsStream,
+        sess: aetherlink_core::session::ClientSession,
     }
 
+    #[derive(Default)]
+    struct UploadState {
+        ids: Vec<u16>,
+        done: usize,
+        completed: HashMap<u16, Vec<u8>>,
+        error: Option<String>,
+    }
+
+    // A real client pump is full duplex: it keeps draining the outer TLS
+    // connection while its writer sends uploads. This raw test client must do
+    // the same, otherwise on Windows (smaller default socket buffers) the
+    // server blocks writing the still-queued old download batches while this
+    // thread blocks writing uploads before it ever reads again. Keep the
+    // original assertion: RST aborts and all four uploads must complete.
+    let peer = Arc::new(Mutex::new(Peer { stream, sess }));
+    {
+        let mut p = peer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &id in &dl_ids {
+            let rst_hdr = FrameHeader {
+                length: 16,
+                frame_type: FrameType::Rst,
+                flags: 0,
+                stream_id: id,
+                sequence: 0,
+                generation: 0,
+            };
+            wire_help::write_frame(&mut p.stream, &rst_hdr, &[0u8; 16]);
+            let _ = p.sess.mux.close(id);
+        }
+    }
+
+    let upload_state = Arc::new((Mutex::new(UploadState::default()), Condvar::new()));
+    let stop_reader = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let peer = Arc::clone(&peer);
+        let state = Arc::clone(&upload_state);
+        let stop = Arc::clone(&stop_reader);
+        std::thread::spawn(move || {
+            let (state_lock, ready) = &*state;
+            let mut raw: Vec<u8> = Vec::new();
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut p = peer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = p
+                    .stream
+                    .get_ref()
+                    .set_read_timeout(Some(Duration::from_millis(2)));
+                let mut tmp = [0u8; 64 * 1024];
+                match p.stream.read(&mut tmp) {
+                    Ok(0) => {
+                        let mut st = state_lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        st.error = Some("outer connection EOF".to_string());
+                        ready.notify_all();
+                        break;
+                    }
+                    Ok(n) => raw.extend_from_slice(&tmp[..n]),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(e) => {
+                        let mut st = state_lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        st.error = Some(format!("outer read failed: {e}"));
+                        ready.notify_all();
+                        break;
+                    }
+                }
+                let mut changed = false;
+                let mut parse_error = None;
+                loop {
+                    if raw.len() < aetherlink_frame::FRAME_HEADER_SIZE {
+                        break;
+                    }
+                    let mut hb = bytes::BytesMut::from(&raw[..aetherlink_frame::FRAME_HEADER_SIZE]);
+                    let header = match FrameHeader::decode(&mut hb) {
+                        Ok(header) => header,
+                        Err(e) => {
+                            parse_error = Some(format!("bad outer frame header: {e}"));
+                            break;
+                        }
+                    };
+                    let total = aetherlink_frame::FRAME_HEADER_SIZE + header.length as usize;
+                    if raw.len() < total {
+                        break;
+                    }
+                    let ct = raw[aetherlink_frame::FRAME_HEADER_SIZE..total].to_vec();
+                    raw.drain(..total);
+                    if header.frame_type != FrameType::Data {
+                        continue;
+                    }
+                    let is_upload = state_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .ids
+                        .contains(&header.stream_id);
+                    if !is_upload {
+                        // Old download frames belong to ids already closed on
+                        // RST: draining them is enough, their AEAD windows are
+                        // retired with the old incarnation.
+                        continue;
+                    }
+                    let rx_key = p.sess.keys.rx_key().to_vec();
+                    match p.sess.mux.open_data(&rx_key, &header, &ct) {
+                        Ok(pt) => {
+                            let mut st = state_lock
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if pt.is_empty() {
+                                st.done += 1;
+                            } else {
+                                st.completed
+                                    .entry(header.stream_id)
+                                    .or_default()
+                                    .extend_from_slice(&pt);
+                            }
+                            changed = true;
+                        }
+                        Err(e) => {
+                            parse_error =
+                                Some(format!("open upload reply id={}: {e}", header.stream_id));
+                            break;
+                        }
+                    }
+                }
+                drop(p);
+                std::thread::yield_now();
+                if let Some(error) = parse_error {
+                    let mut st = state_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    st.error = Some(error);
+                    ready.notify_all();
+                    break;
+                }
+                if changed {
+                    ready.notify_all();
+                }
+            }
+        })
+    };
+
+    // 2. Abort all 4 active downloads with `FrameType::Rst` and immediately
+    //    launch 4 parallel 128 KiB uploads over the SAME tunnel connection.
     let mut ul_ids = Vec::new();
     let chunk = vec![0xA7u8; 16_000];
     for _ in 0..4 {
-        let id = sess.mux.open_tcp("127.0.0.1", ul_port).expect("open ul");
-        let open = sess
-            .mux
-            .seal_open_tcp(sess.keys.tx_key(), id, 128)
-            .expect("seal open ul");
-        wire_help::write_frame(&mut stream, &open.header, &open.ciphertext);
-        for _ in 0..8 {
-            let d = sess
-                .mux
-                .seal_data(sess.keys.tx_key(), id, &chunk, 128)
-                .expect("seal ul chunk");
-            wire_help::write_frame(&mut stream, &d.header, &d.ciphertext);
-        }
-        let fin = sess
-            .mux
-            .seal_data(sess.keys.tx_key(), id, &[], 128)
-            .expect("seal ul fin");
-        wire_help::write_frame(&mut stream, &fin.header, &fin.ciphertext);
+        let id = {
+            let mut p = peer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            p.sess.mux.open_tcp("127.0.0.1", ul_port).expect("open ul")
+        };
+        upload_state
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ids
+            .push(id);
         ul_ids.push(id);
+        let mut p = peer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx_key = p.sess.keys.tx_key().to_vec();
+        let open = p
+            .sess
+            .mux
+            .seal_open_tcp(&tx_key, id, 128)
+            .expect("seal open ul");
+        wire_help::write_frame(&mut p.stream, &open.header, &open.ciphertext);
+        drop(p);
+        std::thread::sleep(Duration::from_millis(1));
+        for _ in 0..8 {
+            let mut p = peer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tx_key = p.sess.keys.tx_key().to_vec();
+            let d = p
+                .sess
+                .mux
+                .seal_data(&tx_key, id, &chunk, 128)
+                .expect("seal ul chunk");
+            wire_help::write_frame(&mut p.stream, &d.header, &d.ciphertext);
+            drop(p);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut p = peer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx_key = p.sess.keys.tx_key().to_vec();
+        let fin = p
+            .sess
+            .mux
+            .seal_data(&tx_key, id, &[], 128)
+            .expect("seal ul fin");
+        wire_help::write_frame(&mut p.stream, &fin.header, &fin.ciphertext);
+        drop(p);
+        std::thread::sleep(Duration::from_millis(1));
     }
 
-    // 3. Collect all 4 upload byte-count responses promptly!
-    let mut completed_uploads: HashMap<u16, Vec<u8>> = HashMap::new();
-    let mut done_count = 0usize;
-    while done_count < 4 {
-        let (h, c) = wire_help::read_frame(&mut stream);
-        if h.frame_type == FrameType::Data && ul_ids.contains(&h.stream_id) {
-            let pt = sess
-                .mux
-                .open_data(sess.keys.rx_key(), &h, &c)
-                .expect("open ul reply");
-            if pt.is_empty() {
-                done_count += 1;
-            } else {
-                completed_uploads
-                    .entry(h.stream_id)
-                    .or_default()
-                    .extend_from_slice(&pt);
-            }
+    // 3. Collect all 4 upload byte-count responses promptly (bounded wait).
+    let (state_lock, ready) = &*upload_state;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut st = state_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while st.done < 4 && st.error.is_none() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
         }
+        let (next, _) = ready
+            .wait_timeout(st, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st = next;
     }
+    let done_count = st.done;
+    let error = st.error.clone();
+    let completed_uploads = st.completed.clone();
+    drop(st);
+    stop_reader.store(true, Ordering::Relaxed);
+    reader.join().expect("upload reader thread");
+    assert!(error.is_none(), "upload reader failed: {error:?}");
+    assert_eq!(
+        done_count, 4,
+        "all four uploads must complete after RST aborts"
+    );
 
     for &id in &ul_ids {
         let reply = completed_uploads.get(&id).expect("upload reply present");
@@ -2220,7 +2408,7 @@ fn infinite_fast_download_aborted_by_rst_immediately_allows_upload() {
     }
 
     stop_dl.store(true, std::sync::atomic::Ordering::Relaxed);
-    drop(stream);
+    drop(peer);
     let _ = ul_srv.join();
     let _ = dl_srv.join();
     server.join().expect("server thread");

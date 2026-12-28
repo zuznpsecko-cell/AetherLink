@@ -1,6 +1,6 @@
 # AetherLink v1.5 — Implementation Status
 
-_Last Updated: 2026-12-28 (опциональный RU-каскад реализован и проверен локальными E2E; живая проверка на двух VPS — PENDING)._
+_Last Updated: 2026-12-28 (оба baseline-дефекта исправлены; полный Windows `cargo test --workspace` без `--skip` — 633 passed, 0 failed; CI на ветке запускается отдельно)._
 
 _Технические изменения предыдущего обновления (2026-12-22): управление потоком на скачивании,
 DEC-028; забытые UDP-потоки не блокируют новые соединения, DEC-029._
@@ -9,14 +9,14 @@ DEC-028; забытые UDP-потоки не блокируют новые со
 
 - **Локальные гейты этой ветки.** `cargo fmt --all --check` и
   `cargo clippy --locked --workspace --all-targets -- -D warnings` зелёные;
-  полный `cargo test --locked --workspace --no-fail-fast` с исключением только
-  двух воспроизведённых baseline-дефектов (`connect_protected` на Windows и
-  зависание старого `infinite_fast_download_aborted_by_rst_immediately_allows_upload`)
-  зелёный. Без исключений локальный полный прогон остаётся красным по этим
-  дефектам, не связанным с каскадом; Linux CI в этой среде не запускался.
+  полный `cargo test --locked --workspace --no-fail-fast` **без `--skip`** на
+  Windows — **633 passed, 0 failed**. Оба прежних baseline-дефекта разобраны и
+  исправлены: `connect_protected` больше не доверяет ложному `Ok` от
+  `socket2::connect_timeout` на Windows, а `e2e_tunnel` бесконечного download
+  теперь использует full-duplex тестовый клиент с ограниченным ожиданием.
   `.NET` GUI-тесты — 128 passed; контрактные скрипты и static-site check —
-  passed; Android target clippy для `aetherlink-ffi` — passed. Полные APK/
-  Kotlin L1 локально не запускались (нет JDK в PATH/стандартных путях).
+  passed; Android target clippy для `aetherlink-ffi` — passed. JDK 21 найден;
+  полный Android job (APK/Kotlin L1) проверяется в GitHub Actions CI.
   Не гейтится всё живое (TUN, VPS, устройство).
 - **Живьём против VPS туннель работает** (Windows-клиент): DNS + TCP + HTTP, egress = VPS
   (`docs/LIVE_ISSUES.md`, §0). Открыт аплоад (§0m): фикс управления потоком в `main`,
@@ -134,9 +134,11 @@ DEC-028; забытые UDP-потоки не блокируют новые со
   E2E/fail-closed); без блока старое direct-only поведение
 - [x] Тесты: `cascade_e2e.rs` (17), `cascade_config.rs` (6), `route_policy.rs`
   (12), `cascade_dns.rs` (9), `cascade_mux.rs` (2), `upstream_connect.rs` (4);
-  существующий серверный suite без зависшего baseline-теста зелёный
-- [x] fmt/clippy/workspace-тесты (кроме двух baseline-дефектов), .NET 128,
+  полный серверный suite, включая все 28 `e2e_tunnel`, зелёный
+- [x] fmt/clippy/полный workspace без `--skip` (633 passed), .NET 128,
   контрактные скрипты, Android target clippy — см. `docs/CASCADE_PROGRESS.md`
+- [x] Baseline-дефекты `connect_protected` и зависавшего `e2e_tunnel` разобраны
+  и исправлены (`docs/CASCADE_PROGRESS.md` §6)
 - [ ] Живая L3-проверка на двух VPS с сетевым capture — **PENDING**
 - [ ] Точная доменная маршрутизация при DoH/shared IP/ECH — отдельная фаза
   (текущая IP/DNS-семантика не обещает «все сайты рунета»)
@@ -279,9 +281,9 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
 6. **Cascade live L3** — локальные E2E зелёные, но публичный egress A/B,
    отсутствие direct-fallback в capture при отказе B и поведение на реальных
    VPS/DoH/shared IP не проверены: **PENDING** (`docs/CASCADE_ISSUES.md`).
-7. **Два baseline-дефекта тестов** — `connect_protected` (тип ошибки Windows)
-   и зависание `infinite_fast_download_aborted_by_rst_immediately_allows_upload`;
-   воспроизведены до изменений каскада и не исправлялись под результат.
+7. ~~Два baseline-дефекта тестов~~ — исправлены: ложный `Ok` Windows
+   nonblocking-connect и TCP-deadlock однопоточного raw-клиента в `e2e_tunnel`;
+   полный Windows workspace теперь 633 passed, 0 failed.
 
 ## Next Steps
 
@@ -295,5 +297,4 @@ green in CI on Linux and Windows; exact per-run totals live in the CI logs.
    остаётся живая проверка на машине пользователя.
 6. Phase T: TLS-fidelity hardening (DEC-012).
 7. Каскад: живая проверка A/B на двух VPS по чеклисту `docs/CASCADE_ISSUES.md`
-   (после неё можно убрать статус `PENDING`); отдельно решить два
-   baseline-дефекта тестов.
+   (после неё можно убрать статус `PENDING`).

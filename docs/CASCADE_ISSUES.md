@@ -78,19 +78,27 @@
    сохраняется как признак выбора пути; egress-политика всё равно отдельно
    запрещает private/metadata, если оператор явно не разрешил адрес.
 
-## Известные baseline-дефекты вне каскада
+## Baseline-дефекты вне каскада — разобраны и исправлены
 
-Оба воспроизведены на исходном коммите `8b1fab4` до изменений:
+Оба воспроизводились на исходном коммите `8b1fab4`; исправлены отдельным
+коммитом без `--skip` и без отключения тестов:
 
 - `aetherlink-client::connect_protected::protected_connect_honours_the_deadline`
-  на Windows ожидает `PlatformError`, но получает TLS timeout (`os error
-  10060`). Это не связано с каскадом; тест не переписывался под результат.
+  на Windows получал TLS timeout (`os error 10060`) вместо `PlatformError`.
+  Причина — ложный `Ok(())` от `socket2::Socket::connect_timeout` на Windows
+  (`WSAPoll` не сообщил об ошибке незавершённого/неудавшегося connect).
+  `open_socket` теперь сам ведёт nonblocking connect с проверкой
+  `peer_addr()`/`take_error()` и общим дедлайном.
 - `aetherlink-server::e2e_tunnel::infinite_fast_download_aborted_by_rst_immediately_allows_upload`
-  зависает (>120 с даже в изоляции). Процесс остановлен; тест не выдаётся за
-  зелёный и не отключён в коде.
+  зависал из-за TCP-deadlock в однопоточном raw-клиенте теста: на Windows
+  маленькие socket buffers заполнялись старыми download-кадрами, пока клиент
+  писал upload, не читая ответы. Тест переведён на full-duplex reader-поток
+  (как реальный pump) с ограниченным ожиданием 20 с; исходные проверки RST и
+  целостности 4 upload сохранены.
 
-Полный workspace-прогон с исключением только этих двух тестов зелёный; полный
-unfiltered-прогон на Windows-машине остаётся красным по указанным причинам.
+Полный `cargo test --locked --workspace --no-fail-fast` на Windows теперь
+зелёный: **633 passed, 0 failed**; подробности — в
+[`CASCADE_PROGRESS.md`](CASCADE_PROGRESS.md) §6.
 
 ## Что обязательно проверить вживую (PENDING)
 

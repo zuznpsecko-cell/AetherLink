@@ -353,6 +353,13 @@ cert.pem читались partial. Фикс: pid+thread+counter в имени (�
 чистый, `cargo test --workspace` (вместе с тестом ниже) зелёный на Linux и
 Windows; все три гейта блокирующие в CI (DEC-023). Ниже — исходная запись.
 
+**2026-12-28:** на локальной Windows-машине оба исторических дефекта снова
+воспроизведены и исправлены: `socket2::connect_timeout` больше не даёт ложный
+`Ok` для unreachable peer (`open_socket` проверяет завершение nonblocking
+connect), а зависавший `e2e_tunnel` переведён на full-duplex reader-поток.
+Полный `cargo test --locked --workspace --no-fail-fast` без `--skip` —
+633 passed, 0 failed (`docs/CASCADE_PROGRESS.md` §6).
+
 ### `cargo test --workspace` — один вечный тест
 
 - `aetherlink-server/tests/e2e_tunnel.rs::infinite_fast_download_aborted_by_rst_immediately_allows_upload`

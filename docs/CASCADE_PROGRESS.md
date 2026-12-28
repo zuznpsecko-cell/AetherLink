@@ -22,7 +22,8 @@ E2E; живая проверка на двух VPS — `PENDING`.** Это не 
   окружением прошёл (exit 0). То есть заготовки компилировались, но это не
   означало работоспособность каскада.
 - Полный baseline `cargo test --locked --workspace --no-fail-fast` был запущен
-  до изменений и выявил два существовавших дефекта:
+  до изменений и выявил два существовавших дефекта (оба разобраны и исправлены
+  отдельным коммитом — см. §6):
   1. `aetherlink-client::connect_protected::protected_connect_honours_the_deadline`
      падает на Windows: тест ждёт `PlatformError`, приходит TLS timeout
      (`os error 10060`). Воспроизведено отдельным повторным запуском.
@@ -90,8 +91,8 @@ cargo test --locked -p aetherlink-server \
 | `tests/upstream_connect.rs` | 4 | TLS+AUTH к локальному B; неверный PSK; неверный SNI; неверный CA |
 
 Существующий серверный suite (`cargo test --locked -p aetherlink-server
---tests --no-fail-fast -- --skip infinite_fast_download_aborted_by_rst_immediately_allows_upload`)
-прошёл: 27 старых `e2e_tunnel` (один зависший baseline-тест исключён),
+--tests --no-fail-fast`) проходит полностью: все 28 старых `e2e_tunnel`
+(включая ранее зависавший `infinite_fast_download_aborted_by_rst_immediately_allows_upload`),
 `egress_policy` 8, `pending_limit` 4, `resilience` 6 и остальные серверные
 наборы — все зелёные.
 
@@ -101,14 +102,12 @@ cargo test --locked -p aetherlink-server \
 - `cargo clippy --locked --workspace --all-targets -- -D warnings` — **PASS**
   (exit 0; Cargo печатает прежние manifest-предупреждения об unused
   dependencies, но rustc/clippy с `-D warnings` ошибок не дают).
-- `cargo test --locked --workspace --no-fail-fast` без исключений на этой
-  Windows-машине — **красный из-за двух baseline-дефектов выше**. С их
-  исключением (`--skip infinite_fast_download_aborted_by_rst_immediately_allows_upload
-  --skip protected_connect_honours_the_deadline`) полный workspace-прогон
-  завершился exit 0: **631 passed, 0 failed** (77 успешных test-result строк),
-  включая все новые каскадные тесты и FFI/client/core
-  наборы. Linux-прогон в этой среде не выполнялся; CI не выдаётся за
-  локально пройденный.
+- `cargo test --locked --workspace --no-fail-fast` **без `--skip`** на этой
+  Windows-машине — **PASS (exit 0): 633 passed, 0 failed**; ни один тест не
+  отключён и не проигнорирован. В прогон входят все каскадные тесты,
+  `connect_protected`, все 28 `e2e_tunnel` и FFI/client/core наборы.
+  Linux-прогон локально не выполнялся; его результат подтверждается только
+  GitHub Actions CI (см. финальный отчёт/лог запуска).
 - `.NET`: `dotnet test dotnet/AetherLink.Gui.Tests/AetherLink.Gui.Tests.csproj
   -f net10.0-windows -c Release` — **128 passed, 0 failed**.
 - Контрактные скрипты CI: `check_thin_hosts.ps1 -SkipArtifacts`,
@@ -117,9 +116,9 @@ cargo test --locked -p aetherlink-server \
 - Android target clippy:
   `cargo ndk --platform 26 -t arm64-v8a clippy --locked -p aetherlink-ffi -- -D warnings`
   (NDK `26.3.11579264`, SDK `C:\Users\evgen\AppData\Local\Android\Sdk`) —
-  **PASS**. Полная сборка APK и Kotlin/Robolectric L1 в этой среде **не
-  запускались**: `java`/JDK не найден в PATH и стандартных путях; это не
-  выдаётся за пройденный Android job.
+  **PASS**. JDK 21 найден в `C:\Program Files\Android\openjdk\jdk-21.0.13.1`;
+  полный Android job (3 ABI `.so`, Kotlin/Robolectric L1, APK) запускается
+  через GitHub Actions CI, а не подменяется локальным clippy.
 - Живая проверка с двумя VPS и сетевым capture (публичный egress A/B,
   `.ru` на зарубежном IP, `.com` на RU IP, shared IP, TCP/UDP/DNS, отказ B,
   рестарт A/B, multi-client) — **PENDING**: VPS и прав для неё нет.
@@ -137,7 +136,30 @@ cargo test --locked -p aetherlink-server \
   устройстве).
 - B обязан держать собственный `egress`-контроль; A проверяет цель до B, но
   DNS rebinding окончательно закрывается проверкой B на фактическом IP.
-- Остаются два baseline-дефекта тестов, не относящиеся к каскаду (см. §1);
-  для их исправления нужны отдельные изменения/решение по ожидаемому типу
-  ошибки `connect_protected` и разбору зависания `e2e_tunnel`.
 - Реальная проверка на двух VPS — `PENDING`.
+
+## 6. Разбор и исправление двух baseline-дефектов (2026-12-28)
+
+1. **`connect_protected::protected_connect_honours_the_deadline` на Windows.**
+   Причина: `socket2::Socket::connect_timeout` на Windows использует `WSAPoll`
+   и для unreachable/ещё не завершённого nonblocking-connect мог вернуть
+   `Ok(())`. `connect_to` после этого считал TCP установленным, выставлял
+   15-секундный TLS timeout и падал `CoreError::TlsError` (WSAETIMEDOUT
+   10060) вместо `PlatformError` по 300-мс бюджету. Исправление в
+   `crates/aetherlink-client/src/lifecycle.rs`: собственный
+   `connect_socket` — nonblocking `connect`, ожидание завершения с проверкой
+   `peer_addr()`/`take_error()` и общим дедлайном; `Ok` возвращается только
+   после реального подключения. Тест проходит за ~0.04 с вместо 15 с.
+2. **`e2e_tunnel::infinite_fast_download_aborted_by_rst_immediately_allows_upload`.**
+   Причина: не серверный starvation, а TCP-deadlock в самом тесте на Windows.
+   После чтения 512 KiB тестовый raw-клиент переставал читать и отправлял RST
+   + ~512 KiB upload в одном потоке. Сервер в это время был заблокирован на
+   синхронной записи уже поставленных в очередь старых download-кадров
+   (~66 KiB батчи), а Windows-буферы сокетов меньше Linux-овских: обе стороны
+   блокировались в `write`, не доходя до чтения. Реальный pump клиента
+   full-duplex. Тест исправлен: после RST запускается reader-поток, который
+   непрерывно дренирует старые download-кадры и собирает upload-ответы, пока
+   основной поток отправляет upload; добавлен ограниченный 20-секундный wait,
+   чтобы регрессия падала, а не висела. Все исходные проверки сохранены:
+   RST-прерывания и все 4 upload по 128 KiB должны завершиться. Изолированный
+   тест прогнан 10/10 раз, полный workspace — 633 passed, 0 failed.

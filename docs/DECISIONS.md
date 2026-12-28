@@ -1654,14 +1654,14 @@ verification or the existing fail-closed requirements.
 - Unit/integration: `route_policy.rs` (12), `cascade_dns.rs` (9),
   `cascade_config.rs` (6), `cascade_mux.rs` (2), `upstream_connect.rs` (4).
   `cargo fmt --all --check` and workspace clippy with `-D warnings` pass.
-- On the authoring Windows machine the full workspace test gate still hits
-  two pre-existing baseline defects reproduced before this change:
-  `aetherlink-client::connect_protected` expects a `PlatformError` where
-  Windows returns a TLS timeout error, and the server E2E test
-  `infinite_fast_download_aborted_by_rst_immediately_allows_upload` hangs
-  even in isolation. The remaining server suite (including all cascade E2E)
-  passes. Live two-VPS capture of egress A/B and B-failure fail-closed is
-  **PENDING**.
+- On the authoring Windows machine the full workspace test gate without any
+  `--skip` now passes: `cargo test --locked --workspace --no-fail-fast` —
+  **633 passed, 0 failed**. The two pre-existing baseline defects were fixed:
+  `connect_protected` now verifies nonblocking TCP completion instead of
+  trusting `socket2::connect_timeout`'s false success on Windows, and the
+  infinite-download E2E raw client is now full duplex (reader thread drains
+  old download frames while uploads are written) with a bounded 20 s wait.
+  Live two-VPS capture of egress A/B and B-failure fail-closed is **PENDING**.
 - Loopback DNS observations are kept as a path hint for local E2E; they do
   not bypass egress policy, which still refuses private/metadata targets
   unless explicitly allowed by the operator.

@@ -284,9 +284,11 @@ flows: измерения сохранять, не подменять тесты
   `action: direct` должны быть выключены. B обязан иметь собственный
   `egress`-контроль; DNS rebinding закрывается проверкой B на фактическом IP.
 - **Гейты:** `cargo fmt --all --check` и
-  `cargo clippy --locked --workspace --all-targets -- -D warnings` зелёные;
-  серверный suite (27 существующих `e2e_tunnel` без зависшего baseline-теста +
-  все новые cascade-тесты и остальные серверные тесты) зелёный. Полный
-  workspace test на этой Windows-машине остаётся красным из-за двух
-  перечисленных baseline-дефектов; Linux/Windows CI и живые проверки не
-  подменялись оценками.
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` зелёные.
+  Оба baseline-дефекта разобраны и исправлены (см.
+  [`docs/CASCADE_PROGRESS.md`](docs/CASCADE_PROGRESS.md) §6): полный
+  `cargo test --locked --workspace --no-fail-fast` **без `--skip`** на этой
+  Windows-машине — **633 passed, 0 failed** (включая все 28 `e2e_tunnel` и
+  все новые cascade-тесты). Linux/Windows Rust CI и полный Android job с JDK
+  проверяются в GitHub Actions на ветке; живые проверки на двух VPS не
+  подменяются оценками.

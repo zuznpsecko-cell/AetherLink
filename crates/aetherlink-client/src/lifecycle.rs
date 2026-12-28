@@ -904,6 +904,65 @@ fn connect_inner(
     Err(ClientError::PlatformError(last_err))
 }
 
+/// Whether a nonblocking `connect` error means "still in progress".
+fn connect_pending(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
+        return true;
+    }
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EINPROGRESS) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(10035..=10037)) {
+        return true;
+    }
+    false
+}
+
+/// Nonblocking connect with a deadline that really checks completion.
+///
+/// `socket2::Socket::connect_timeout` relies on `WSAPoll` on Windows; a failed
+/// or still-pending connect can be reported as writable without `POLLERR`, so
+/// it returns `Ok(())` for an unreachable peer. The TLS handshake then waits
+/// its own timeout and surfaces `CoreError` instead of the connect deadline.
+/// Poll `peer_addr`/`SO_ERROR` directly and never report success until the
+/// socket is actually connected.
+fn connect_socket(
+    socket: &socket2::Socket,
+    addr: socket2::SockAddr,
+    timeout: Duration,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    socket.set_nonblocking(true)?;
+    let started = Instant::now();
+    let result = match socket.connect(&addr) {
+        Ok(()) => Ok(()),
+        Err(e) if connect_pending(&e) => loop {
+            if socket.peer_addr().is_ok() {
+                break Ok(());
+            }
+            match socket.take_error() {
+                Ok(Some(e)) if !connect_pending(&e) => break Err(e),
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break Err(Error::new(
+                    ErrorKind::TimedOut,
+                    format!("tcp connect timed out after {timeout:?}"),
+                ));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        },
+        Err(e) => Err(e),
+    };
+    let _ = socket.set_nonblocking(false);
+    result
+}
+
 /// Create the transport socket, protect it if asked, then connect.
 ///
 /// `socket2` is used instead of `TcpStream::connect_timeout` solely because
@@ -928,8 +987,7 @@ fn open_socket(
             ));
         }
     }
-    socket
-        .connect_timeout(&(*addr).into(), connect_timeout)
+    connect_socket(&socket, (*addr).into(), connect_timeout)
         .map_err(|e| ClientError::PlatformError(format!("tcp connect {addr}: {e}")))?;
     Ok(socket.into())
 }
