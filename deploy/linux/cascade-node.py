@@ -184,8 +184,9 @@ def service(*args):
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
 
 
-def configure_a(b, a_address):
+def configure_a(b, a_address, a_sni):
     validate_upstream(b)
+    host(a_sni)
     validate_addresses(a_address, b["server_addr"][:-4])
     check_no_self_hop(a_address, b["server_addr"][:-4])
     # Preflight does not mutate a working A when B DNS, TLS, CA or SNI fails.
@@ -194,6 +195,10 @@ def configure_a(b, a_address):
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         old, doc = read_config()
+        a_cert = Path(doc["server"]["tls_cert"])
+        if not a_cert.is_absolute():
+            raise ValueError("A tls_cert must be an absolute path")
+        check_certificate(a_cert, a_sni)
         managed = old.startswith(MARKER)
         new_doc = with_cascade(doc, b, managed=managed)
         new = MARKER + yaml.safe_dump(new_doc, sort_keys=False, allow_unicode=True, width=1000)
@@ -230,6 +235,7 @@ def main():
     b.add_argument("--sni", required=True)
     a = sub.add_parser("configure-a")
     a.add_argument("--a-address", required=True)
+    a.add_argument("--a-sni", required=True)
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run with sudo -n/root")
@@ -238,7 +244,7 @@ def main():
             print(json.dumps(export_b(args.address, args.sni)))
         else:
             payload = json.load(sys.stdin)
-            print(configure_a(payload, args.a_address))
+            print(configure_a(payload, args.a_address, args.a_sni))
     except (ValueError, OSError, KeyError, TypeError, RuntimeError,
             subprocess.SubprocessError, yaml.YAMLError):
         # Never print exception text from TLS/PEM/config parser: it could

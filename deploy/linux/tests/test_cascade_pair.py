@@ -144,16 +144,16 @@ class HostSideTests(unittest.TestCase):
     def test_a_config_rollback_and_idempotence(self):
         old = self.conf.read_text()
         with mock.patch.object(node, "probe_b") as probe, mock.patch.object(node, "service") as service, \
-             mock.patch.object(node.time, "sleep"):
+             mock.patch.object(node, "check_certificate"), mock.patch.object(node.time, "sleep"):
             service.side_effect = [RuntimeError("failed"), None]
             with self.assertRaisesRegex(RuntimeError, "restored"):
-                node.configure_a(self.b, "203.0.113.10")
+                node.configure_a(self.b, "203.0.113.10", "a.example.org")
             self.assertEqual(self.conf.read_text(), old)
             self.assertEqual(self.conf.stat().st_mode & 0o777, 0o640)
             self.assertEqual(probe.call_count, 1)
             service.reset_mock(side_effect=True)
-            self.assertEqual(node.configure_a(self.b, "203.0.113.10"), "configured")
-            self.assertEqual(node.configure_a(self.b, "203.0.113.10"), "unchanged")
+            self.assertEqual(node.configure_a(self.b, "203.0.113.10", "a.example.org"), "configured")
+            self.assertEqual(node.configure_a(self.b, "203.0.113.10", "a.example.org"), "unchanged")
             self.assertTrue(self.conf.read_text().startswith(node.MARKER))
             self.assertEqual(self.conf.stat().st_mode & 0o777, 0o640)
 

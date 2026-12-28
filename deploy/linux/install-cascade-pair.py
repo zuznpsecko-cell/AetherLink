@@ -131,7 +131,7 @@ def deploy(args):
         b_json = remote(b_host, f"sudo -n python3 {q(helper_b)} export-b --address {q(b_addr)} --sni {q(b_sni)}")
         b = json.loads(b_json)
         helper_a = upload(a_host, HERE / "cascade-node.py", "node")
-        result = remote(a_host, f"sudo -n python3 {q(helper_a)} configure-a --a-address {q(a_addr)}",
+        result = remote(a_host, f"sudo -n python3 {q(helper_a)} configure-a --a-address {q(a_addr)} --a-sni {q(a_sni)}",
                         payload=json.dumps(b)).strip()
         if result not in ("configured", "unchanged"):
             raise RuntimeError("unexpected reply from A")
