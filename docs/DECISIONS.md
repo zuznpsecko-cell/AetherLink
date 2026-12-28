@@ -1605,6 +1605,13 @@ protocol/compatibility decision. In split mode virtual DNS
 not A. A still enforces its blocklist on DNS QNAMEs and OPEN targets before
 forwarding.
 
+**Product acceptance (2026-12-28):** the owner explicitly accepts this
+best-effort RU-IP plus observed-DNS classification, including the shared-IP,
+DoH/DoT and geolocation limitations above. Exact per-domain routing is **not**
+a release requirement for this cascade; it would be a separate feature if
+requested later. This acceptance does not replace the pending two-VPS live
+verification or the existing fail-closed requirements.
+
 ### Implementation (2026-12-28)
 
 - `aetherlink-server::cascade::CascadeSession` owns one per-client-session
