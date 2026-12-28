@@ -117,8 +117,23 @@ cargo test --locked -p aetherlink-server \
   `cargo ndk --platform 26 -t arm64-v8a clippy --locked -p aetherlink-ffi -- -D warnings`
   (NDK `26.3.11579264`, SDK `C:\Users\evgen\AppData\Local\Android\Sdk`) —
   **PASS**. JDK 21 найден в `C:\Program Files\Android\openjdk\jdk-21.0.13.1`;
-  полный Android job (3 ABI `.so`, Kotlin/Robolectric L1, APK) запускается
-  через GitHub Actions CI, а не подменяется локальным clippy.
+  полный Android job (3 ABI `.so`, Kotlin/Robolectric L1, APK) проверен в
+  GitHub Actions CI (см. ниже), а не подменяется локальным clippy.
+- **GitHub Actions CI на ветке:** run
+  [`52317042984`](https://github.com/zuznpsecko-cell/AetherLink/actions/runs/52317042984)
+  на коммите `cd06a53`, событие `workflow_dispatch`, итог **success**:
+  - `linux-rust-and-server` — success: fmt, clippy `-D warnings`, Linux Rust
+    workspace **631 passed, 0 failed**, installer/fallback/cert/sandbox
+    contracts, release FFI + Linux .NET hosts;
+  - `windows-client-and-gui` — success: fmt, clippy `-D warnings`, Windows Rust
+    workspace **633 passed, 0 failed**, release FFI, .NET GUI 128, publish
+    Windows GUI/CLI;
+  - `android` — success: `actions/setup-java` JDK 21, Android target clippy,
+    Core `.so` для 3 ABI + debug APK, Kotlin L1 Robolectric
+    (`BUILD SUCCESSFUL in 19s`), артефакт `android-debug` загружен
+    (artifact ID `18059267157`, 9 809 301 байт);
+  - `contracts-and-audit` — success: thin-host/endpoint contracts и
+    `cargo audit`.
 - Живая проверка с двумя VPS и сетевым capture (публичный egress A/B,
   `.ru` на зарубежном IP, `.com` на RU IP, shared IP, TCP/UDP/DNS, отказ B,
   рестарт A/B, multi-client) — **PENDING**: VPS и прав для неё нет.

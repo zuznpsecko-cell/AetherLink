@@ -1,6 +1,6 @@
 # AetherLink v1.5 — Implementation Status
 
-_Last Updated: 2026-12-28 (оба baseline-дефекта исправлены; полный Windows `cargo test --workspace` без `--skip` — 633 passed, 0 failed; CI на ветке запускается отдельно)._
+_Last Updated: 2026-12-28 (оба baseline-дефекта исправлены; полный Windows `cargo test --workspace` без `--skip` — 633 passed, 0 failed; GitHub Actions CI на ветке — success)._
 
 _Технические изменения предыдущего обновления (2026-12-22): управление потоком на скачивании,
 DEC-028; забытые UDP-потоки не блокируют новые соединения, DEC-029._
@@ -15,8 +15,12 @@ DEC-028; забытые UDP-потоки не блокируют новые со
   `socket2::connect_timeout` на Windows, а `e2e_tunnel` бесконечного download
   теперь использует full-duplex тестовый клиент с ограниченным ожиданием.
   `.NET` GUI-тесты — 128 passed; контрактные скрипты и static-site check —
-  passed; Android target clippy для `aetherlink-ffi` — passed. JDK 21 найден;
-  полный Android job (APK/Kotlin L1) проверяется в GitHub Actions CI.
+  passed; Android target clippy для `aetherlink-ffi` — passed.
+  **GitHub Actions CI run
+  [`52317042984`](https://github.com/zuznpsecko-cell/AetherLink/actions/runs/52317042984)
+  на `cd06a53` — success:** Linux Rust 631 passed / Windows Rust 633 passed,
+  Android job с JDK 21 (clippy, 3 ABI `.so`, Kotlin L1/Robolectric, debug APK,
+  artifact `android-debug`), contracts/audit — все зелёные.
   Не гейтится всё живое (TUN, VPS, устройство).
 - **Живьём против VPS туннель работает** (Windows-клиент): DNS + TCP + HTTP, egress = VPS
   (`docs/LIVE_ISSUES.md`, §0). Открыт аплоад (§0m): фикс управления потоком в `main`,
@@ -139,6 +143,8 @@ DEC-028; забытые UDP-потоки не блокируют новые со
   контрактные скрипты, Android target clippy — см. `docs/CASCADE_PROGRESS.md`
 - [x] Baseline-дефекты `connect_protected` и зависавшего `e2e_tunnel` разобраны
   и исправлены (`docs/CASCADE_PROGRESS.md` §6)
+- [x] GitHub Actions CI на ветке (run `52317042984`, `cd06a53`): Linux/Windows
+  Rust-гейты, полный Android job с JDK 21 и contracts/audit — success
 - [ ] Живая L3-проверка на двух VPS с сетевым capture — **PENDING**
 - [ ] Точная доменная маршрутизация при DoH/shared IP/ECH — отдельная фаза
   (текущая IP/DNS-семантика не обещает «все сайты рунета»)

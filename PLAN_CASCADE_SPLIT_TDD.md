@@ -289,6 +289,9 @@ flows: измерения сохранять, не подменять тесты
   [`docs/CASCADE_PROGRESS.md`](docs/CASCADE_PROGRESS.md) §6): полный
   `cargo test --locked --workspace --no-fail-fast` **без `--skip`** на этой
   Windows-машине — **633 passed, 0 failed** (включая все 28 `e2e_tunnel` и
-  все новые cascade-тесты). Linux/Windows Rust CI и полный Android job с JDK
-  проверяются в GitHub Actions на ветке; живые проверки на двух VPS не
-  подменяются оценками.
+  все новые cascade-тесты). GitHub Actions CI run
+  [`52317042984`](https://github.com/zuznpsecko-cell/AetherLink/actions/runs/52317042984)
+  на `cd06a53` — **success**: Linux Rust 631 passed / Windows Rust 633 passed,
+  полный Android job с JDK 21 (3 ABI `.so`, Kotlin L1/Robolectric, debug APK)
+  и contracts/audit зелёные. Живые проверки на двух VPS не подменяются
+  оценками и остаются `PENDING`.

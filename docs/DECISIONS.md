@@ -1661,6 +1661,11 @@ verification or the existing fail-closed requirements.
   trusting `socket2::connect_timeout`'s false success on Windows, and the
   infinite-download E2E raw client is now full duplex (reader thread drains
   old download frames while uploads are written) with a bounded 20 s wait.
+  GitHub Actions run
+  [`52317042984`](https://github.com/zuznpsecko-cell/AetherLink/actions/runs/52317042984)
+  on `cd06a53` is **success**: Linux Rust 631 passed, Windows Rust 633 passed,
+  full Android job with JDK 21 (3 ABI `.so`, Kotlin L1/Robolectric, debug APK)
+  and contracts/audit all green.
   Live two-VPS capture of egress A/B and B-failure fail-closed is **PENDING**.
 - Loopback DNS observations are kept as a path hint for local E2E; they do
   not bypass egress policy, which still refuses private/metadata targets
