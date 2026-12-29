@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import os
 import pathlib
 from contextlib import redirect_stdout
 import subprocess
@@ -148,7 +149,7 @@ class ControllerTests(unittest.TestCase):
             installer = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(installer)
         with mock.patch.object(sys, "argv", ["install-cascade-b.py", "--b-ssh", "ubuntu@203.0.113.20",
-                                              "--b-address", "203.0.113.20", "--bundle", "~/b.cascade-b.json"]), \
+                                              "--b-address", "203.0.113.20", "--bundle", "~/b.cascade-b.json", "--auth", "key"]), \
              mock.patch.object(controller, "confirm_plan", return_value=False), \
              mock.patch.object(installer, "deploy") as deploy:
             installer.main()
@@ -236,6 +237,146 @@ class ControllerTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(OSError):
                 controller.read_bundle(link)
+
+    def test_password_mode_rejects_yes_even_with_tty(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            spec = importlib.util.spec_from_file_location("install_b_password_yes", ROOT / "deploy/linux/install-cascade-b.py")
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py", "--yes"]), \
+             mock.patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
+             mock.patch.object(controller.getpass, "getpass") as secret, \
+             mock.patch.object(installer, "deploy") as deploy:
+            with self.assertRaises(SystemExit):
+                installer.main()
+            secret.assert_not_called()
+            deploy.assert_not_called()
+
+    def test_password_mode_cancellation_never_uses_ssh(self):
+        with mock.patch.dict(sys.modules, {"cascade_deploy_common": controller}):
+            spec = importlib.util.spec_from_file_location("install_b_password_cancel", ROOT / "deploy/linux/install-cascade-b.py")
+            installer = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installer)
+        with tempfile.TemporaryDirectory() as temp, \
+             mock.patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
+             mock.patch.object(sys, "argv", ["install-cascade-b.py", "--b-ssh", "ubuntu@203.0.113.20",
+                                              "--b-address", "203.0.113.20", "--bundle", str(pathlib.Path(temp) / "b.cascade-b.json")]), \
+             mock.patch.object(controller, "confirm_plan", return_value=False), \
+             mock.patch.object(controller.getpass, "getpass", side_effect=["ssh-secret", "sudo-secret"]) as hidden, \
+             mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"), \
+             mock.patch.object(installer, "deploy") as deploy, \
+             mock.patch.object(controller, "prepare_auth") as probe:
+            with mock.patch("builtins.input", side_effect=["1", ""]):
+                installer.main()
+            self.assertEqual(hidden.call_count, 2)
+            deploy.assert_not_called()
+            probe.assert_not_called()
+
+    def test_passwords_collected_hidden_and_never_required_on_key_mode(self):
+        args = SimpleNamespace(auth="password", b_ssh="ubuntu@203.0.113.20")
+        answers = iter(["ssh-only-secret", "sudo-only-secret"])
+        with redirect_stdout(io.StringIO()) as out, \
+             mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"):
+            credentials = controller.collect_credentials(args, "b", interactive=True,
+                secret_ask=lambda _: next(answers))
+        self.assertEqual(credentials.ssh_password, "ssh-only-secret")
+        self.assertEqual(credentials.sudo_password, "sudo-only-secret")
+        self.assertNotIn("secret", out.getvalue())
+        with mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"):
+            with self.assertRaisesRegex(ValueError, "терминал"):
+                controller.collect_credentials(args, "b", interactive=False)
+        args.auth = "key"
+        self.assertIsNone(controller.collect_credentials(args, "b", interactive=False))
+
+    def test_sshpass_reads_password_from_fd_not_argv_or_environment(self):
+        credentials = controller.PasswordCredentials("ssh-only-secret", "sudo-only-secret")
+        def fake_run(cmd, **kwargs):
+            fd = kwargs["pass_fds"][0]
+            self.assertEqual(__import__("os").read(fd, 100), b"ssh-only-secret\n")
+            self.assertNotIn("ssh-only-secret", repr(cmd))
+            self.assertIn("StrictHostKeyChecking=yes", cmd)
+            self.assertIn("BatchMode=no", cmd)
+            self.assertEqual(kwargs["input"], "ordinary payload")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+        with mock.patch.object(controller.subprocess, "run", side_effect=fake_run):
+            controller.set_credentials(credentials)
+            try:
+                self.assertEqual(controller.remote("ubuntu@203.0.113.20", "echo test", "ordinary payload"), "ok")
+            finally:
+                controller.set_credentials(None)
+
+    def test_password_fd_reaches_real_child_process_without_argv_secret(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = pathlib.Path(directory) / "sshpass"
+            fake.write_text("#!/usr/bin/python3\nimport os, sys\n"
+                            "assert sys.argv[1] == '-d'\n"
+                            "password = os.read(int(sys.argv[2]), 100).decode()\n"
+                            "assert password == 'ssh-only-secret\\n'\n"
+                            "assert 'ssh-only-secret' not in repr(sys.argv)\n"
+                            "assert sys.stdin.read() == 'payload'\n"
+                            "print('child-ok')\n")
+            fake.chmod(0o700)
+            credentials = controller.PasswordCredentials("ssh-only-secret", "sudo-only-secret")
+            with mock.patch.dict(os.environ, {"PATH": directory + os.pathsep + os.environ["PATH"]}):
+                controller.set_credentials(credentials)
+                try:
+                    self.assertEqual(controller.remote("ubuntu@203.0.113.20", "true", "payload").strip(), "child-ok")
+                finally:
+                    controller.set_credentials(None)
+
+    def test_sudo_password_only_on_stdin_before_json(self):
+        credentials = controller.PasswordCredentials("ssh-only-secret", "sudo-only-secret")
+        credentials.sudo_required = True
+        def fake_run(cmd, **kwargs):
+            self.assertNotIn("sudo-only-secret", repr(cmd))
+            self.assertIn("sudo -k -S -p '' python3", cmd[-1])
+            self.assertEqual(kwargs["input"], "sudo-only-secret\n{\"test\": true}")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+        with mock.patch.object(controller.subprocess, "run", side_effect=fake_run):
+            controller.set_credentials(credentials)
+            try:
+                controller.remote("ubuntu@203.0.113.20", "sudo -n python3 helper", '{"test": true}')
+            finally:
+                controller.set_credentials(None)
+
+    def test_sudo_probe_checks_password_before_install_and_redacts_failure(self):
+        credentials = controller.PasswordCredentials("ssh-only-secret", "sudo-only-secret")
+        outcomes = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0),
+                    subprocess.CompletedProcess([], 0)]
+        with mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"), \
+             mock.patch.object(controller, "_ssh_result", side_effect=outcomes) as probe:
+            controller.set_credentials(credentials)
+            try:
+                controller.prepare_auth("ubuntu@203.0.113.20")
+                self.assertEqual(probe.call_args_list[0].args[1], "sudo -k -n true")
+                self.assertTrue(credentials.sudo_required)
+                self.assertEqual(probe.call_args.args[1], "sudo -n -v")
+            finally:
+                controller.set_credentials(None)
+        bad = controller.PasswordCredentials("ssh-only-secret", "sudo-only-secret")
+        with mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"), \
+             mock.patch.object(controller, "_ssh_result", return_value=subprocess.CompletedProcess([], 5)):
+            controller.set_credentials(bad)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "SSH-пароль") as error:
+                    controller.prepare_auth("ubuntu@203.0.113.20")
+                self.assertNotIn(bad.ssh_password, str(error.exception))
+            finally:
+                controller.set_credentials(None)
+
+    def test_root_login_uses_password_without_sudo_binary(self):
+        credentials = controller.PasswordCredentials("root-ssh-secret", "root-ssh-secret")
+        with mock.patch.object(controller.shutil, "which", return_value="/usr/bin/sshpass"), \
+             mock.patch.object(controller.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="ok")) as run:
+            controller.set_credentials(credentials)
+            try:
+                controller.prepare_auth("root@203.0.113.20")
+                controller.remote("root@203.0.113.20", "sudo -n python3 helper", '{"test": true}')
+                command = run.call_args.args[0][-1]
+                self.assertEqual(command, "python3 helper")
+                self.assertEqual(run.call_args.kwargs["input"], '{"test": true}')
+            finally:
+                controller.set_credentials(None)
 
     def test_ssh_never_exposes_remote_secret_errors(self):
         failure = subprocess.CompletedProcess([], 1, stdout="psk: SUPERSECRET", stderr="SUPERSECRET")

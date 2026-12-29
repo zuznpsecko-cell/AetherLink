@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Shared SSH transport and source pinning for the separate A/B installers."""
+import getpass
 import ipaddress
 import json
 import os
+import shutil
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import secrets
@@ -15,6 +18,30 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 SSH_FLAGS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
              "-o", "ConnectTimeout=10"]
+PASSWORD_SSH_FLAGS = ["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes",
+                      "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1",
+                      "-o", "PreferredAuthentications=password,keyboard-interactive",
+                      "-o", "PubkeyAuthentication=no"]
+
+
+@dataclass(repr=False)
+class PasswordCredentials:
+    ssh_password: str
+    sudo_password: str
+    sudo_required: bool = False
+
+    def __repr__(self):
+        return "PasswordCredentials(***)"
+
+
+_CREDENTIALS = None
+
+
+def set_credentials(credentials):
+    global _CREDENTIALS
+    _CREDENTIALS = credentials
+
+
 HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
 
@@ -43,7 +70,7 @@ def collect_inputs(args, role, *, interactive=None, ask=None):
     """Collect all public inputs before any SSH/install side effects.
 
     CLI flags pre-fill fields; missing fields are prompted only on a TTY.
-    Never prompt for PSKs, private keys, or SSH passwords.
+    Connection passwords are collected separately with hidden input.
     """
     if role not in ("a", "b"):
         raise ValueError("expected role a or b")
@@ -98,6 +125,30 @@ def collect_inputs(args, role, *, interactive=None, ask=None):
     return args
 
 
+def collect_credentials(args, role, *, interactive=None, secret_ask=None):
+    """Prompt before confirmation; never accept passwords from CLI/env/files."""
+    mode = getattr(args, "auth", "password") or "password"
+    if mode == "key":
+        return None  # Backward-compatible automation with existing SSH keys/sudo -n.
+    if mode != "password":
+        raise ValueError("неизвестный режим авторизации")
+    tty = sys.stdin.isatty() if interactive is None else interactive
+    if not tty:
+        raise ValueError("для ввода SSH-пароля нужен терминал; режим --auth key остаётся для автоматизации")
+    if shutil.which("sshpass") is None:
+        raise RuntimeError("установите sshpass на управляющей машине (sudo apt install sshpass)")
+    ask = getpass.getpass if secret_ask is None else secret_ask
+    ssh_password = ask(f"SSH-пароль для {getattr(args, role + '_ssh')}: ")
+    if not ssh_password or len(ssh_password) > 1024 or any(c in ssh_password for c in "\r\n\0"):
+        raise ValueError("SSH-пароль должен быть непустым, без управляющих символов и не длиннее 1024 символов")
+    ssh_target_name = getattr(args, role + "_ssh")
+    sudo_password = (ssh_password if ssh_target_name.startswith("root@") else
+                     ask("Пароль sudo (Enter = тот же SSH-пароль, если потребуется): ") or ssh_password)
+    if len(sudo_password) > 1024 or any(c in sudo_password for c in "\r\n\0"):
+        raise ValueError("некорректный пароль sudo")
+    return PasswordCredentials(ssh_password, sudo_password)
+
+
 def confirm_plan(args, role, *, interactive=None, ask=None, b_target=None):
     """Show the whole plan, then require explicit approval before mutation."""
     tty = sys.stdin.isatty() if interactive is None else interactive
@@ -105,6 +156,7 @@ def confirm_plan(args, role, *, interactive=None, ask=None, b_target=None):
     print(f"\nПлан для сервера {role.upper()}:")
     print(f"  режим: {'настроить существующий сервер' if args.configure_only else 'установить и настроить'}")
     print(f"  SSH: {getattr(args, role + '_ssh')}")
+    print(f"  авторизация: {'SSH-пароль + sudo-пароль при необходимости' if getattr(args, 'auth', 'password') == 'password' else 'SSH-ключ + sudo -n'}")
     print(f"  endpoint: {getattr(args, role + '_address')}:443")
     print(f"  TLS SNI: {getattr(args, role + '_sni')}")
     print(f"  handoff-файл B: {args.bundle} (содержит PSK B; не показывать и не коммитить)")
@@ -140,19 +192,68 @@ def pinned_source():
     return branch, head
 
 
+def _run_transport(cmd, *, payload=None):
+    """Use sshpass -d with a private pipe, never password argv/env or disk."""
+    if _CREDENTIALS is None:
+        return subprocess.run(cmd, input=payload, text=True, capture_output=True, check=False)
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, (_CREDENTIALS.ssh_password + "\n").encode("utf-8"))
+        os.close(writer)
+        writer = -1
+        return subprocess.run(["sshpass", "-d", str(reader), *cmd], pass_fds=(reader,),
+                              input=payload, text=True, capture_output=True, check=False)
+    finally:
+        os.close(reader)
+        if writer != -1:
+            os.close(writer)
+
+
+def _ssh_result(host, command, payload=None):
+    if host.startswith("root@") and command.startswith("sudo -n "):
+        command = command[len("sudo -n "):]
+    elif _CREDENTIALS is not None and _CREDENTIALS.sudo_required and command.startswith("sudo -n "):
+        command = "sudo -k -S -p '' " + command[len("sudo -n "):]
+        payload = _CREDENTIALS.sudo_password + "\n" + (payload or "")
+    flags = PASSWORD_SSH_FLAGS if _CREDENTIALS is not None else SSH_FLAGS
+    return _run_transport(["ssh", *flags, "-T", host, command], payload=payload)
+
+
 def remote(host, command, payload=None):
-    cmd = ["ssh", *SSH_FLAGS, "-T", host, command]
-    result = subprocess.run(cmd, input=payload, text=True, capture_output=True, check=False)
+    result = _ssh_result(host, command, payload)
     if result.returncode:
         # Remote output can contain credentials or PEM even on failure.
         raise RuntimeError(f"{host}: remote step failed; check SSH/sudo and service logs on host")
     return result.stdout
 
 
+def prepare_auth(host):
+    """Probe sudo after approval; require a working password before install."""
+    if _CREDENTIALS is None:
+        return
+    if shutil.which("sshpass") is None:
+        raise RuntimeError("установите sshpass на управляющей машине (sudo apt install sshpass)")
+    if host.startswith("root@"):
+        if _ssh_result(host, "true").returncode:
+            raise RuntimeError("вход по SSH не удался; проверьте логин, пароль и host key")
+        return  # root runs the commands directly; no sudo binary or password.
+    result = _ssh_result(host, "sudo -k -n true")
+    if result.returncode == 0:
+        return  # NOPASSWD sudo, independent of an expiring cached ticket.
+    if result.returncode in (5, 6, 7, 255):
+        raise RuntimeError("SSH-пароль или host key неверен; проверьте SSH и known_hosts")
+    # Distinguish password-required sudo from a bad SSH login/no sudo rights.
+    if _ssh_result(host, "true").returncode:
+        raise RuntimeError("вход по SSH не удался; проверьте логин, пароль и host key")
+    _CREDENTIALS.sudo_required = True
+    if _ssh_result(host, "sudo -n -v").returncode:
+        raise RuntimeError("sudo не приняло пароль или у пользователя нет прав; проверьте VPS")
+
+
 def upload(host, local, name):
     dest = "/tmp/aetherlink-cascade-" + name + "-" + secrets.token_hex(12)
-    result = subprocess.run(["scp", *SSH_FLAGS, "-q", str(local), f"{host}:{dest}"],
-                            text=True, capture_output=True)
+    flags = PASSWORD_SSH_FLAGS if _CREDENTIALS is not None else SSH_FLAGS
+    result = _run_transport(["scp", *flags, "-q", str(local), f"{host}:{dest}"])
     if result.returncode:
         raise RuntimeError(f"{host}: could not upload helper (check SSH host key and permissions)")
     return dest

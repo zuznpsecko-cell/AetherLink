@@ -2,8 +2,10 @@
 """Step 2: install A and enable RU-direct / other-via-B cascade.
 
 Run from the checkout on an admin Linux machine with the 0600 B handoff file
-created by install-cascade-b.py. B's credentials never appear in argv or logs.
-No DNS name is needed: A and B may both use public IPv4 addresses and IP SANs.
+created by install-cascade-b.py. Install sshpass on the admin machine;
+SSH/sudo passwords are entered with hidden input. B's credentials never
+appear in argv or logs. No DNS name is needed: A and B may use public IPv4
+addresses and IP SANs.
 With a TTY, run without flags to answer all questions before installation.
 """
 import argparse
@@ -47,19 +49,28 @@ def main():
     parser.add_argument("--a-sni", help="certificate SAN (default: A address; IP is supported)")
     parser.add_argument("--bundle", help="0600 secret handoff file from B")
     parser.add_argument("--configure-only", action="store_true", default=None, help="use an existing cascade-capable A; skip install")
-    parser.add_argument("--yes", action="store_true", help="skip confirmation (required when no TTY)")
+    parser.add_argument("--auth", choices=("password", "key"), default="password", help="SSH login method (default: password)")
+    parser.add_argument("--yes", action="store_true", help="skip confirmation (non-interactive only with --auth key)")
     args = parser.parse_args()
     try:
+        if args.auth == "password" and args.yes:
+            raise ValueError("--yes недоступен с SSH-паролем: подтвердите план интерактивно")
         common.collect_inputs(args, "a")
         # Reading the local bundle is safe before confirmation; show only the
         # public B endpoint in the plan, never its PSK or certificate bytes.
         bundle = common.read_bundle(args.bundle)
         if args.a_address == bundle["upstream"]["server_addr"][:-4]:
             raise ValueError("A and B must use different addresses")
+        credentials = common.collect_credentials(args, "a")
         if not common.confirm_plan(args, "a", b_target=bundle["upstream"]["server_addr"]):
             print("Отменено: установка A не запускалась.")
             return
-        deploy(args)
+        common.set_credentials(credentials)
+        try:
+            common.prepare_auth(common.ssh_target(args.a_ssh))
+            deploy(args)
+        finally:
+            common.set_credentials(None)
     except (EOFError, KeyboardInterrupt):
         parser.exit(130, "Отменено: установка A не запускалась.\n")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:

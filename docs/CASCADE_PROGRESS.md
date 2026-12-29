@@ -138,7 +138,10 @@ cargo test --locked -p aetherlink-server \
   `deploy/linux/install-cascade-b.py` и `deploy/linux/install-cascade-a.py`
   (B затем A, SSH, раздельные PSK, handoff-файл 0600, проверка B TLS перед
   включением A, восстановление конфигурации A при ошибке); offline тесты в
-  `deploy/linux/tests/test_cascade_pair.py`. Это **не** заменяет live-проверку.
+  `deploy/linux/tests/test_cascade_pair.py`. Интерактивный вход по SSH-паролю
+  добавлен отдельно: `sshpass -d` получает его через FD, а `sudo -S` — через
+  SSH stdin; локально прошли 25 offline-тестов (без реального `sshpass`/VPS).
+  Это **не** заменяет live-проверку.
 - Живая проверка с двумя VPS и сетевым capture (публичный egress A/B,
   `.ru` на зарубежном IP, `.com` на RU IP, shared IP, TCP/UDP/DNS, отказ B,
   рестарт A/B, multi-client) — **PENDING**: VPS и прав для неё нет.

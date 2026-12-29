@@ -2,7 +2,8 @@
 """Step 1: install direct server B and save its A->B handoff bundle (0600).
 
 Run from the checkout on an admin Linux machine, not on B. SSH host keys must
-already be verified; SSH user needs passwordless sudo. No DNS name is required:
+already be verified; SSH/sudo passwords are entered with hidden input. On the
+admin machine, install sshpass. No DNS name is required:
 by default B uses its public IPv4 address as TLS SNI and certificate IP SAN.
 With a TTY, run without flags to answer all questions before installation.
 """
@@ -44,17 +45,26 @@ def main():
     parser.add_argument("--b-sni", help="certificate SAN (default: B address; IP is supported)")
     parser.add_argument("--bundle", help="new local secret handoff file (0600)")
     parser.add_argument("--configure-only", action="store_true", default=None, help="use an existing direct-only B; skip install")
-    parser.add_argument("--yes", action="store_true", help="skip confirmation (required when no TTY)")
+    parser.add_argument("--auth", choices=("password", "key"), default="password", help="SSH login method (default: password)")
+    parser.add_argument("--yes", action="store_true", help="skip confirmation (non-interactive only with --auth key)")
     args = parser.parse_args()
     try:
+        if args.auth == "password" and args.yes:
+            raise ValueError("--yes недоступен с SSH-паролем: подтвердите план интерактивно")
         common.collect_inputs(args, "b")
         bundle = Path(args.bundle).expanduser()
         if bundle.exists() or bundle.is_symlink():
             raise ValueError("bundle already exists; choose a new path (do not overwrite secrets)")
+        credentials = common.collect_credentials(args, "b")
         if not common.confirm_plan(args, "b"):
             print("Отменено: установка B не запускалась.")
             return
-        deploy(args)
+        common.set_credentials(credentials)
+        try:
+            common.prepare_auth(common.ssh_target(args.b_ssh))
+            deploy(args)
+        finally:
+            common.set_credentials(None)
     except (EOFError, KeyboardInterrupt):
         parser.exit(130, "Отменено: установка B не запускалась.\n")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
