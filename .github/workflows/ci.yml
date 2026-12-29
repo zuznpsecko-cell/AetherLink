@@ -79,8 +79,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-yaml
-          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s deploy/linux/tests -p 'test_cascade_pair.py' -v
+          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s deploy/linux/tests -p 'test_cascade*.py' -v
           bash -n deploy/linux/install-remote.sh
+          bash deploy/linux/tests/secret-config-source.sh
 
       - name: Deploy scripts ship the fallback site
         # install*.sh / update*.sh must copy the whole deploy/linux/fallback

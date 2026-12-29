@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Root-side provisioning helper. Invoked over SSH by the separate A/B installers.
+"""Local root-side provisioning helper for the separate on-host A/B installers.
 
-Secrets travel only in SSH stdin/stdout pipes; never in argv or the journal.
-Requires python3-yaml on both servers (installed by the fresh installer).
+Secrets use local stdin/stdout pipes, never argv or the journal. Requires
+python3-yaml on both servers (installed by the fresh installer).
 """
 import argparse
 import copy

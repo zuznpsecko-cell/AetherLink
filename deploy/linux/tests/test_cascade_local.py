@@ -1,0 +1,159 @@
+"""On-host A/B setup contract; offline, without SSH, root, or VPS."""
+import importlib.util
+import io
+import json
+import pathlib
+import subprocess
+import yaml
+import sys
+from contextlib import redirect_stdout
+from unittest import TestCase, mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+LINUX = ROOT / "deploy/linux"
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, LINUX / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sys.path.insert(0, str(LINUX))
+import cascade_deploy_common as common
+b_script = load("local_install_b", "install-cascade-b.py")
+a_script = load("local_install_a", "install-cascade-a.py")
+
+COMMIT = "a" * 40
+UPSTREAM = {"server_addr": "8.8.4.4:443", "outer_sni": "8.8.4.4",
+            "psk": "unique-B-secret-abcdefghi", "ca_pem": "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"}
+
+
+class LocalInstallTests(TestCase):
+    def test_public_addresses_only_for_on_host_setup(self):
+        for address in ("127.0.0.1", "10.0.0.1", "169.254.1.1", "0.0.0.0"):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                common.valid_host(address)
+        self.assertEqual(common.valid_host("8.8.8.8"), "8.8.8.8")
+
+    def test_handoff_is_one_line_and_roundtrips_cert_and_psk(self):
+        token = common.encode_handoff(UPSTREAM, COMMIT)
+        self.assertTrue(token.startswith("ALB1."))
+        self.assertNotIn("\n", token)
+        self.assertNotIn(UPSTREAM["psk"], token)
+        self.assertEqual(common.decode_handoff(token), (UPSTREAM, COMMIT))
+        for invalid in ("bad", token[:-1] + "!", token + "x", "ALB1." + "a" * 100000):
+            with self.assertRaises(ValueError):
+                common.decode_handoff(invalid)
+
+    def test_source_pinning_refuses_unpublished_or_modified_checkout(self):
+        with mock.patch.object(common, "git", side_effect=["branch", COMMIT, "b" * 40]), \
+             mock.patch.object(common.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(ValueError, "origin"):
+                common.pinned_source()
+        with mock.patch.object(common, "git", side_effect=["branch", COMMIT]), \
+             mock.patch.object(common.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            with self.assertRaisesRegex(ValueError, "изменения"):
+                common.pinned_source()
+        with mock.patch.object(common.subprocess, "check_output", return_value="branch\n") as git:
+            self.assertEqual(common.git("branch", "--show-current"), "branch")
+            self.assertIn(f"safe.directory={common.REPO}", git.call_args.args[0])
+
+    def test_b_confirms_before_install_and_prints_pasteable_secret(self):
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["8.8.4.4", "", "yes"]), \
+             mock.patch.object(common, "pinned_source", return_value=("arena/9e20ca62-aetherlink", COMMIT)), \
+             mock.patch.object(common, "local_install") as install, \
+             mock.patch.object(common, "require_active"), \
+             mock.patch.object(common, "node", return_value=json.dumps(UPSTREAM)) as node:
+            with redirect_stdout(io.StringIO()) as output:
+                b_script.main()
+        self.assertIn("ALB1.", output.getvalue())
+        self.assertNotIn(UPSTREAM["psk"], output.getvalue())
+        install.assert_called_once()
+        self.assertIn("export-b", node.call_args.args[0])
+        self.assertNotIn("sudo", repr(node.call_args))
+        self.assertNotIn("ssh", repr(node.call_args))
+
+    def test_a_pastes_token_hidden_and_configures_after_install(self):
+        token = common.encode_handoff(UPSTREAM, COMMIT)
+        with mock.patch.object(sys, "argv", ["install-cascade-a.py"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["1.0.0.1", "", "yes"]), \
+             mock.patch.object(a_script.getpass, "getpass", return_value=token) as secret, \
+             mock.patch.object(common, "pinned_source", return_value=("arena/9e20ca62-aetherlink", COMMIT)), \
+             mock.patch.object(common, "local_install") as install, \
+             mock.patch.object(common, "node", return_value="configured\n") as node:
+            with redirect_stdout(io.StringIO()) as output:
+                a_script.main()
+        self.assertEqual(secret.call_count, 1)
+        self.assertNotIn(token, output.getvalue())
+        self.assertNotIn(UPSTREAM["psk"], output.getvalue())
+        install.assert_called_once()
+        self.assertIn("configure-a", node.call_args.args[0])
+        self.assertEqual(json.loads(node.call_args.kwargs["payload"]), UPSTREAM)
+
+    def test_cancel_or_wrong_commit_never_installs_or_contacts_b(self):
+        token = common.encode_handoff(UPSTREAM, COMMIT)
+        for reply, commit in (("no", COMMIT), ("yes", "b" * 40)):
+            with self.subTest(reply=reply, commit=commit), \
+                 mock.patch.object(sys, "argv", ["install-cascade-a.py"]), \
+                 mock.patch.object(common.os, "geteuid", return_value=0), \
+                 mock.patch("builtins.input", side_effect=["1.0.0.1", "", reply]), \
+                 mock.patch.object(a_script.getpass, "getpass", return_value=token), \
+                 mock.patch.object(common, "pinned_source", return_value=("branch", commit)), \
+                 mock.patch.object(common, "local_install") as install, \
+                 mock.patch.object(common, "node") as node:
+                with redirect_stdout(io.StringIO()):
+                    if reply == "no":
+                        a_script.main()
+                    else:
+                        with self.assertRaises(SystemExit):
+                            a_script.main()
+                install.assert_not_called()
+                node.assert_not_called()
+
+    def test_b_configure_only_refuses_inactive_server_before_handoff(self):
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py", "--configure-only"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["8.8.4.4", "", "yes"]), \
+             mock.patch.object(common, "pinned_source", return_value=("branch", COMMIT)), \
+             mock.patch.object(common, "require_active", side_effect=RuntimeError("inactive")) as active, \
+             mock.patch.object(common, "local_install") as install, \
+             mock.patch.object(common, "node") as node:
+            with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                b_script.main()
+            active.assert_called_once()
+            install.assert_not_called()
+            node.assert_not_called()
+
+    def test_helper_failure_redacts_secret_stdout_and_stderr(self):
+        failure = subprocess.CompletedProcess([], 1, stdout=UPSTREAM["psk"], stderr=UPSTREAM["psk"])
+        with mock.patch.object(common.subprocess, "run", return_value=failure):
+            with self.assertRaises(RuntimeError) as error:
+                common.node(["configure-a"], payload=json.dumps(UPSTREAM))
+        self.assertNotIn(UPSTREAM["psk"], str(error.exception))
+
+    def test_fresh_config_generation_keeps_psk_off_command_line(self):
+        script = (LINUX / "install-remote.sh").read_text()
+        code = script.split("<<'PYCONFIG' > \"$PREFIX/server.yaml\"\n", 1)[1].split("\nPYCONFIG", 1)[0]
+        config = subprocess.run([sys.executable, "-", "/cert.pem", "/key.pem", "/fallback"],
+                                cwd=ROOT, input=code, text=True, capture_output=True, check=True).stdout
+        doc = yaml.safe_load(config)["server"]
+        self.assertEqual(doc["listen"], "0.0.0.0:443")
+        self.assertEqual(doc["tls_cert"], "/cert.pem")
+        self.assertEqual(doc["local_static_root"], "/fallback")
+        self.assertGreaterEqual(len(doc["psk"]), 32)
+        self.assertNotIn(doc["psk"], script)
+
+    def test_installer_has_no_password_transport_and_no_secret_in_command_or_env(self):
+        with mock.patch.object(common.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            common.local_install("8.8.4.4", "branch", COMMIT)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:1], ["bash"])
+        self.assertNotIn("ssh", repr(command))
+        self.assertEqual(run.call_args.kwargs["env"]["DOMAIN"], "8.8.4.4")
+        self.assertEqual(run.call_args.kwargs["env"]["PRINT_CLIENT_CONFIG"], "0")
+        self.assertNotIn(UPSTREAM["psk"], repr(run.call_args))

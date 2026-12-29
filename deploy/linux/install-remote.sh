@@ -216,13 +216,28 @@ fi
 
 echo "==> [8/9] Server config..."
 if [ ! -f "$PREFIX/server.yaml" ]; then
-  PSK="$(openssl rand -base64 32)"
-  sed -e 's|^\(\s*listen:\).*|\1 "0.0.0.0:443"|' \
-      -e "s|^\(\s*psk:\).*|\1 \"$PSK\"|" \
-      -e "s|^\(\s*tls_cert:\).*|\1 \"$CERT_PEM\"|" \
-      -e "s|^\(\s*tls_key:\).*|\1 \"$KEY_PEM\"|" \
-      -e "s|^\(\s*local_static_root:\).*|\1 \"$PREFIX/server/fallback\"|" \
-      configs/server.example.yaml > "$PREFIX/server.yaml"
+  # Generate the secret inside Python, not in shell expansion / sed argv.
+  # The redirection itself must create server.yaml as private, not chmod it
+  # only after temporarily exposing it to other users on the VPS.
+  umask 077
+  python3 - "$CERT_PEM" "$KEY_PEM" "$PREFIX/server/fallback" <<'PYCONFIG' > "$PREFIX/server.yaml"
+import json
+from pathlib import Path
+import re
+import secrets
+import sys
+
+source = Path("configs/server.example.yaml").read_text(encoding="utf-8")
+values = {"listen": "0.0.0.0:443", "psk": secrets.token_urlsafe(32),
+          "tls_cert": sys.argv[1], "tls_key": sys.argv[2],
+          "local_static_root": sys.argv[3]}
+for name, value in values.items():
+    source, count = re.subn(r"^([ \t]*" + name + r":).*", lambda match: match[1] + " " + json.dumps(value),
+                            source, count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise SystemExit(f"missing server field: {name}")
+sys.stdout.write(source)
+PYCONFIG
   chmod 600 "$PREFIX/server.yaml"
   echo "Generated fresh PSK (saved only in $PREFIX/server.yaml)."
 else
