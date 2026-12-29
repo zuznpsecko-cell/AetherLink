@@ -52,10 +52,10 @@ server:
 ```
 
 See `configs/server.example.yaml` and `docs/DEPLOY_UBUNTU.md` for operator
-notes and the separate `deploy/linux/install-cascade-b.py` and
-`install-cascade-a.py` scripts: run B locally on B, copy its one-line secret
-handoff, then run A locally on A and paste it at the hidden prompt. Neither
-script connects over SSH. In split mode A's blocklist is
+notes and the `deploy/linux/install-cascade.sh` curl bootstrap: run it with
+`b` on B, copy its one-line secret handoff, then run it with `a` on A and paste
+at the hidden prompt. It clones and installs locally; neither installer
+connects over SSH. In split mode A's blocklist is
 applied before path selection and virtual DNS (`10.255.0.1:53`) is forwarded through B (including RU names), so
 DNS egress is B, not A. The client must keep full tunnel/DNS as usual, point
 only at A, and **disable `routing.presets: [ru]` and `action: direct` rules**:

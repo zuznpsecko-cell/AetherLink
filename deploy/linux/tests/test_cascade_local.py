@@ -2,8 +2,11 @@
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import pty
 import subprocess
+import tempfile
 import yaml
 import sys
 from contextlib import redirect_stdout
@@ -31,6 +34,40 @@ UPSTREAM = {"server_addr": "8.8.4.4:443", "outer_sni": "8.8.4.4",
 
 
 class LocalInstallTests(TestCase):
+    def test_curl_bootstrap_invokes_local_installer_without_ssh_or_checkout_steps(self):
+        wrapper = LINUX / "install-cascade.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = pathlib.Path(temp)
+            log = directory / "calls"
+            for name, content in {
+                "git": "#!/bin/sh\nprintf 'git %s\\n' \"$*\" >> \"$LOG\"\nfor last; do :; done\nmkdir -p \"$last\"\n",
+                "sudo": "#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" >> \"$LOG\"\n",
+                "python3": "#!/bin/sh\nprintf 'python3 %s\\n' \"$*\" >> \"$LOG\"\n",
+            }.items():
+                path = directory / name
+                path.write_text(content)
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"], LOG=str(log))
+            for role in ("a", "b"):
+                master, slave = pty.openpty()
+                try:
+                    result = subprocess.run(["bash", str(wrapper), role], input=None, stdin=slave,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            text=True, env=env, timeout=10)
+                finally:
+                    os.close(master)
+                    os.close(slave)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = log.read_text()
+                self.assertIn("git clone --quiet --depth 1 --branch arena/9e20ca62-aetherlink", calls)
+                self.assertIn("https://github.com/zuznpsecko-cell/AetherLink.git", calls)
+                self.assertIn("install-cascade-" + role + ".py", calls)
+            self.assertNotIn("sshpass", log.read_text())
+        result = subprocess.run(["bash", str(wrapper), "b"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("терминал", result.stderr)
+
     def test_public_addresses_only_for_on_host_setup(self):
         for address in ("127.0.0.1", "10.0.0.1", "169.254.1.1", "0.0.0.0"):
             with self.subTest(address=address), self.assertRaises(ValueError):
