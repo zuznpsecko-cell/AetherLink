@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -37,9 +38,42 @@ def ask_address(label, provided=None):
     return valid_host(value)
 
 
+def _sni_host(value):
+    """Treat a pasted browser link as a hostname, never as a TLS URL."""
+    value = value.strip()
+    if value.startswith("["):
+        match = re.fullmatch(r"\[([^\]\s]+)\]\((https?://[^\s()]+)\)", value)
+        if not match:
+            raise ValueError("введите только имя хоста (без ссылки, пути и скобок)")
+        label, link = match.groups()
+    elif value.startswith(("http://", "https://")):
+        label, link = None, value
+    else:
+        return valid_host(value)
+    try:
+        parsed = urlsplit(link)
+        hostname = parsed.hostname
+        if (parsed.scheme not in ("http", "https") or not hostname or
+                parsed.username is not None or parsed.password is not None or
+                parsed.port is not None or parsed.path not in ("", "/") or
+                parsed.query or parsed.fragment or
+                (label is not None and label.lower() != hostname.lower())):
+            raise ValueError()
+        return valid_host(hostname)
+    except ValueError:
+        raise ValueError("введите только имя хоста (без ссылки, пути и скобок)") from None
+
+
 def ask_sni(address, provided=None):
-    value = provided or input(f"Имя TLS/SNI [Enter = {address}]: ").strip() or address
-    return valid_host(value)
+    """Bad interactive input is recoverable; explicit invalid CLI input fails."""
+    while True:
+        value = provided or input(f"Имя TLS/SNI [Enter = {address}]: ").strip() or address
+        try:
+            return _sni_host(value)
+        except ValueError as exc:
+            if provided:
+                raise
+            print(f"Неверное TLS/SNI: {exc}. Введите только имя хоста без http:// и пути.")
 
 
 def ask_tls(sni, *, mode=None, configure_only=False):

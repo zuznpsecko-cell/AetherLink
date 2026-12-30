@@ -34,6 +34,37 @@ UPSTREAM = {"server_addr": "8.8.4.4:443", "outer_sni": "8.8.4.4",
 
 
 class LocalInstallTests(TestCase):
+    def test_sni_accepts_plain_host_or_pasted_link_but_never_an_http_url_as_sni(self):
+        self.assertEqual(common.ask_sni("212.193.0.103", "cdn2.selmedia.ru"), "cdn2.selmedia.ru")
+        self.assertEqual(common.ask_sni("212.193.0.103", "[cdn2.selmedia.ru](http://cdn2.selmedia.ru)"), "cdn2.selmedia.ru")
+        self.assertEqual(common.ask_sni("212.193.0.103", "https://cdn2.selmedia.ru/"), "cdn2.selmedia.ru")
+        for invalid in ("[cdn2.selmedia.ru](http://other.example)",
+                        "https://cdn2.selmedia.ru/path", "https://user@cdn2.selmedia.ru",
+                        "[cdn2.selmedia.ru](javascript:alert(1))"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                common.ask_sni("212.193.0.103", invalid)
+
+    def test_b_pasted_markdown_sni_reaches_plan_without_remote_install(self):
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["212.193.0.103",
+                 "[cdn2.selmedia.ru](http://cdn2.selmedia.ru)", "no", "no"]), \
+             mock.patch.object(common, "pinned_source") as source, \
+             mock.patch.object(common, "local_install") as install, \
+             redirect_stdout(io.StringIO()) as output:
+            b_script.main()
+        self.assertIn("TLS SNI: cdn2.selmedia.ru", output.getvalue())
+        self.assertNotIn("http://", output.getvalue())
+        source.assert_not_called()
+        install.assert_not_called()
+
+    def test_bad_pasted_sni_reprompts_instead_of_aborting_install(self):
+        with mock.patch("builtins.input", side_effect=["https://cdn2.selmedia.ru/path", "cdn2.selmedia.ru"]) as read, \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(common.ask_sni("212.193.0.103"), "cdn2.selmedia.ru")
+        self.assertEqual(read.call_count, 2)
+        self.assertIn("только имя хоста", output.getvalue())
+
     def test_tls_choice_requires_dns_and_prompts_token_hidden(self):
         with mock.patch("builtins.input", return_value="yes"), \
              mock.patch.object(common.getpass, "getpass", return_value="cf-secret-token") as hidden:

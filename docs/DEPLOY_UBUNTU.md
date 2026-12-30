@@ -166,8 +166,11 @@ firewall). Если подключаетесь к VPS по SSH сами, пар�
    bash <(curl -fLsS https://raw.githubusercontent.com/zuznpsecko-cell/AetherLink/arena/9e20ca62-aetherlink/deploy/linux/install-cascade.sh) b
    ```
 
-   Введите публичный IP B и нажмите Enter для TLS/SNI по тому же IP, затем
-   подтвердите план словом `yes`. Если вместо IP SNI задано DNS-имя B
+   Введите публичный IP B и нажмите Enter для TLS/SNI по тому же IP либо
+   введите **только имя хоста**, например `cdn2.selmedia.ru` (без `http://`,
+   пути и скобок ссылки). Если случайно вставить URL или Markdown-ссылку
+   на то же имя, скрипт извлечёт имя; при ошибке предложит повторить ввод.
+   Затем подтвердите план словом `yes`. Если вместо IP SNI задано DNS-имя B
    (например, `b.example.com`), скрипт предложит выбор Let's Encrypt через
    Cloudflare DNS-01: ответьте `yes` и скрытым вводом укажите **Cloudflare API
    token с правом Zone:DNS:Edit** для зоны домена. Можно ответить Enter и
