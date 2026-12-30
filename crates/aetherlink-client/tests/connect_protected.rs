@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aetherlink_client::config::ClientConfig;
+#[cfg(windows)]
+use aetherlink_client::lifecycle::connect_with_timeout;
 use aetherlink_client::lifecycle::{connect, connect_protected, SocketHandle};
 use aetherlink_client::ClientError;
 use aetherlink_crypto::auth::NonceCache;
@@ -147,6 +149,27 @@ fn protected_connect_honours_the_deadline() {
         "connect budget ignored: took {:?}",
         started.elapsed()
     );
+}
+
+/// Windows desktop must not treat a pending socket as connected: otherwise
+/// TCP_NODELAY can return WSAEINVAL (10022) and TLS send WSAENOTCONN (10057).
+/// The failure for an unreachable peer must be classified at TCP connect.
+#[cfg(windows)]
+#[test]
+fn windows_desktop_unreachable_is_tcp_error_not_tls_error() {
+    let started = Instant::now();
+    let error = connect_with_timeout(
+        &test_config("192.0.2.1:443"),
+        Some(Arc::new(AcceptAll)),
+        Duration::from_millis(300),
+    )
+    .err()
+    .expect("TEST-NET-1 must not accept a TCP connection");
+    assert!(
+        matches!(error, ClientError::PlatformError(ref msg) if msg.contains("tcp connect")),
+        "must fail at TCP connect, got {error}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 /// Desktop keeps the old entry point: protecting is an Android concern and

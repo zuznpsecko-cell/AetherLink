@@ -175,8 +175,10 @@ cargo test --locked -p aetherlink-server \
    10060) вместо `PlatformError` по 300-мс бюджету. Исправление в
    `crates/aetherlink-client/src/lifecycle.rs`: собственный
    `connect_socket` — nonblocking `connect`, ожидание завершения с проверкой
-   `peer_addr()`/`take_error()` и общим дедлайном; `Ok` возвращается только
-   после реального подключения. Тест проходит за ~0.04 с вместо 15 с.
+   `peer_addr()`/`take_error()` и общим дедлайном для защищаемого сокета.
+   В отдельном desktop Windows-сценарии после live `WSAENOTCONN` на первом
+   TLS send теперь используется `std::net::TcpStream::connect_timeout`;
+   перепроверка на реальной Windows-машине ещё **PENDING**.
 2. **`e2e_tunnel::infinite_fast_download_aborted_by_rst_immediately_allows_upload`.**
    Причина: не серверный starvation, а TCP-deadlock в самом тесте на Windows.
    После чтения 512 KiB тестовый raw-клиент переставал читать и отправлял RST

@@ -783,6 +783,28 @@ mod nodelay_tests {
         // performance hint; failing it must not prevent TLS/AUTH from trying.
         best_effort_nodelay(Err(std::io::Error::from_raw_os_error(10022)));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_socket_can_send_immediately_after_connect() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        for _ in 0..16 {
+            let mut client = super::open_socket(&addr, Duration::from_secs(3), None)
+                .expect("desktop connect must finish before returning");
+            client
+                .write_all(b"x")
+                .expect("first send must not be WSAENOTCONN");
+            let (mut peer, _) = listener.accept().expect("accept");
+            let mut byte = [0];
+            peer.read_exact(&mut byte).expect("read first byte");
+            assert_eq!(byte, *b"x");
+        }
+    }
 }
 
 /// Connect the transport to one already-resolved address.
@@ -986,13 +1008,20 @@ fn connect_socket(
 
 /// Create the transport socket, protect it if asked, then connect.
 ///
-/// `socket2` is used instead of `TcpStream::connect_timeout` solely because
-/// the protect callback needs the socket *before* it is connected.
+/// Android needs `socket2` to protect the socket before SYN. On Windows
+/// desktop, use the standard library's connect-with-deadline instead: the
+/// socket2 nonblocking path can report a peer before the socket is ready to
+/// send (WSAENOTCONN at TLS handshake). This path has no protector to invoke.
 fn open_socket(
     addr: &SocketAddr,
     connect_timeout: Duration,
     protector: Option<&dyn Fn(SocketHandle) -> bool>,
 ) -> Result<TcpStream> {
+    #[cfg(windows)]
+    if protector.is_none() {
+        return TcpStream::connect_timeout(addr, connect_timeout)
+            .map_err(|e| ClientError::PlatformError(format!("tcp connect {addr}: {e}")));
+    }
     let domain = if addr.is_ipv4() {
         socket2::Domain::IPV4
     } else {

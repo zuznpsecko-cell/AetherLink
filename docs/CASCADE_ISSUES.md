@@ -106,8 +106,11 @@
   на Windows получал TLS timeout (`os error 10060`) вместо `PlatformError`.
   Причина — ложный `Ok(())` от `socket2::Socket::connect_timeout` на Windows
   (`WSAPoll` не сообщил об ошибке незавершённого/неудавшегося connect).
-  `open_socket` теперь сам ведёт nonblocking connect с проверкой
-  `peer_addr()`/`take_error()` и общим дедлайном.
+  Для защищаемых Android-сокетов `open_socket` ведёт nonblocking connect
+  с проверкой `peer_addr()`/`take_error()` и дедлайном. Для Windows desktop
+  после наблюдавшегося `WSAENOTCONN` (10057) на первом TLS send применяется
+  `std::net::TcpStream::connect_timeout`, без преждевременного возврата
+  защищаемого сокета; live-проверка на машине пользователя остаётся pending.
 - `aetherlink-server::e2e_tunnel::infinite_fast_download_aborted_by_rst_immediately_allows_upload`
   зависал из-за TCP-deadlock в однопоточном raw-клиенте теста: на Windows
   маленькие socket buffers заполнялись старыми download-кадрами, пока клиент
