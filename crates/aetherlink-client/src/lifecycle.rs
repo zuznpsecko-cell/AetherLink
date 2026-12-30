@@ -765,6 +765,26 @@ where
     )
 }
 
+fn best_effort_nodelay(result: std::io::Result<()>) {
+    if let Err(e) = result {
+        aetherlink_netstack::debug_log(&format!(
+            "connect: TCP_NODELAY unavailable ({e}); continuing with Nagle"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod nodelay_tests {
+    use super::best_effort_nodelay;
+
+    #[test]
+    fn optional_nodelay_failure_does_not_abort_connection() {
+        // Winsock may reject TCP_NODELAY with WSAEINVAL (10022). It is a
+        // performance hint; failing it must not prevent TLS/AUTH from trying.
+        best_effort_nodelay(Err(std::io::Error::from_raw_os_error(10022)));
+    }
+}
+
 /// Connect the transport to one already-resolved address.
 ///
 /// Same TCP/TLS/AUTH path as [`connect_inner`], but never resolves: the
@@ -794,9 +814,10 @@ pub fn connect_to(
             .with_interval(Duration::from_secs(5));
         let _ = sr.set_tcp_keepalive(&ka);
     }
-    // Nagle would stall our small per-frame writes behind delayed ACKs.
-    sock.set_nodelay(true)
-        .map_err(|e| ClientError::PlatformError(format!("tcp nodelay: {e}")))?;
+    // Nagle can stall small frames behind delayed ACKs, but TCP_NODELAY is
+    // only a tuning hint. Some Windows stacks return WSAEINVAL (10022) even
+    // after connect; do not abort a potentially usable TLS transport for it.
+    best_effort_nodelay(sock.set_nodelay(true));
     // Bounded handshake; the pump re-arms its own quanta once attached.
     sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|e| ClientError::PlatformError(format!("tcp read timeout: {e}")))?;

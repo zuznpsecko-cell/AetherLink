@@ -79,8 +79,13 @@ powershell -NoProfile -File scripts/check_thin_hosts.ps1
 нет `SslStream|ChaCha|HMAC|AesGcm`.
 
 Пересборка не перезаписывает существующий `dist/win-gui/client.local.yaml`:
-профили остаются. Заменить конфиг примером принудительно —
-`.\scripts\run_gui_windows.ps1 -ResetConfig` (старый файл сохраняется рядом
+профили остаются. При ошибке Windows `tcp nodelay: ... (os error 10022)`
+обновите рабочую ветку и пересоберите GUI через `run_gui_windows.ps1`: исправление
+находится в Rust core (`aetherlink_core.dll`), не на VPS. Настройка `TCP_NODELAY`
+теперь best-effort; если после пересборки ошибка сменится на TCP/TLS/AUTH,
+сообщите новый текст — это отдельная стадия подключения. Заменить конфиг
+примером принудительно — `.\scripts\run_gui_windows.ps1 -ResetConfig`
+(старый файл сохраняется рядом
 как `client.local.yaml.bak-<дата>`).
 
 ## Использование
