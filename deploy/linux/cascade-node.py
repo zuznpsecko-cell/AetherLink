@@ -185,6 +185,52 @@ def service(*args):
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
 
 
+def use_le_cert(sni):
+    """Opt in to the freshly issued certificate without rotating the server PSK.
+
+    Only replace the installer's known self-signed paths; refuse custom TLS
+    configurations. Preserve the managed cascade marker and rollback on failure.
+    """
+    host(sni)
+    if _is_ip(sni):
+        raise ValueError("Let's Encrypt requires a DNS name")
+    expected_cert = f"/etc/letsencrypt/live/{sni}-wildcard/fullchain.pem"
+    expected_key = f"/etc/letsencrypt/live/{sni}-wildcard/privkey.pem"
+    check_certificate(Path(expected_cert), sni)
+    lock_fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        old, doc = read_config()
+        server = doc["server"]
+        current = (server.get("tls_cert"), server.get("tls_key"))
+        target = (expected_cert, expected_key)
+        if current == target:
+            return "unchanged"
+        if current != ("/opt/aetherlink/certs/cert.pem", "/opt/aetherlink/certs/key.pem"):
+            raise ValueError("refusing to replace custom TLS paths")
+        old_stat = CONFIG.stat()
+        if old_stat.st_mode & 0o007:
+            raise ValueError("server.yaml must not be world-readable")
+        server["tls_cert"], server["tls_key"] = target
+        marker = MARKER if old.startswith(MARKER) else ""
+        new = marker + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=1000)
+        atomic_config(new, old_stat)
+        try:
+            service("restart")
+            time.sleep(2)
+            service("is-active", "--quiet")
+        except Exception:
+            atomic_config(old, old_stat)
+            try:
+                service("restart")
+            except Exception:
+                pass
+            raise RuntimeError("LE certificate migration failed; original config restored") from None
+        return "configured"
+    finally:
+        os.close(lock_fd)
+
+
 def configure_a(b, a_address, a_sni):
     validate_upstream(b)
     host(a_sni)
@@ -237,12 +283,16 @@ def main():
     a = sub.add_parser("configure-a")
     a.add_argument("--a-address", required=True)
     a.add_argument("--a-sni", required=True)
+    le = sub.add_parser("use-le-cert")
+    le.add_argument("--sni", required=True)
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run with sudo -n/root")
     try:
         if args.action == "export-b":
             print(json.dumps(export_b(args.address, args.sni)))
+        elif args.action == "use-le-cert":
+            print(use_le_cert(args.sni))
         else:
             payload = json.load(sys.stdin)
             print(configure_a(payload, args.a_address, args.a_sni))

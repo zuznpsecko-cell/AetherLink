@@ -34,6 +34,61 @@ UPSTREAM = {"server_addr": "8.8.4.4:443", "outer_sni": "8.8.4.4",
 
 
 class LocalInstallTests(TestCase):
+    def test_tls_choice_requires_dns_and_prompts_token_hidden(self):
+        with mock.patch("builtins.input", return_value="yes"), \
+             mock.patch.object(common.getpass, "getpass", return_value="cf-secret-token") as hidden:
+            self.assertEqual(common.ask_tls("b.example.org"), "cf-secret-token")
+            hidden.assert_called_once()
+        with mock.patch("builtins.input") as read, mock.patch.object(common.getpass, "getpass") as hidden:
+            self.assertIsNone(common.ask_tls("8.8.4.4"))
+            read.assert_not_called()
+            hidden.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "домен"):
+            common.ask_tls("8.8.4.4", mode="letsencrypt")
+        with self.assertRaisesRegex(ValueError, "configure-only"):
+            common.ask_tls("b.example.org", mode="letsencrypt", configure_only=True)
+
+    def test_remote_installer_reads_cloudflare_token_from_pipe_without_export(self):
+        # Exercise the actual installer preamble without running apt/systemctl.
+        script = (LINUX / "install-remote.sh").read_text().split("if [ -n \"$SOURCE_BRANCH\" ]", 1)[0]
+        assert 'CLOUDFLARE_TOKEN_STDIN' in script
+        env = dict(os.environ, CLOUDFLARE_TOKEN_STDIN="1", CLOUDFLARE_API_TOKEN="")
+        result = subprocess.run(["bash", "-c", script + "\n[ \"$CF_TOKEN\" = cf-secret-token ] && ! env | grep -q '^CF_TOKEN='"],
+                                input="cf-secret-token\n", text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("cf-secret-token", result.stdout + result.stderr)
+        missing = subprocess.run(["bash", "-c", script], input="", text=True, capture_output=True, env=env)
+        self.assertNotEqual(missing.returncode, 0)
+
+    def test_cascade_installer_transports_cloudflare_token_only_by_stdin(self):
+        with mock.patch.object(common.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+             mock.patch.object(common, "node", return_value="configured\n") as migrate:
+            common.local_install("b.example.org", "branch", COMMIT, cloudflare_token="cf-secret-token")
+        migrate.assert_called_once_with(["use-le-cert", "--sni", "b.example.org"])
+        self.assertEqual(run.call_args.kwargs["input"], "cf-secret-token\n")
+        self.assertNotIn("cf-secret-token", repr(run.call_args.args[0]))
+        self.assertNotIn("cf-secret-token", repr(run.call_args.kwargs["env"]))
+        self.assertEqual(run.call_args.kwargs["env"]["CLOUDFLARE_TOKEN_STDIN"], "1")
+        self.assertEqual(run.call_args.kwargs["env"]["PRINT_CLIENT_CONFIG"], "0")
+
+    def test_b_le_mode_prompts_secret_before_plan_and_handoff_uses_system_trust(self):
+        le_upstream = {key: value for key, value in UPSTREAM.items() if key != "ca_pem"}
+        le_upstream["outer_sni"] = "b.example.org"
+        with mock.patch.object(sys, "argv", ["install-cascade-b.py"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["8.8.4.4", "b.example.org", "yes", "yes"]), \
+             mock.patch.object(common.getpass, "getpass", return_value="cf-secret-token") as hidden, \
+             mock.patch.object(common, "pinned_source", return_value=("branch", COMMIT)), \
+             mock.patch.object(common, "local_install") as install, \
+             mock.patch.object(common, "require_active"), \
+             mock.patch.object(common, "node", return_value=json.dumps(le_upstream)):
+            with redirect_stdout(io.StringIO()) as out:
+                b_script.main()
+        hidden.assert_called_once()
+        self.assertNotIn("cf-secret-token", out.getvalue())
+        self.assertEqual(install.call_args.kwargs["cloudflare_token"], "cf-secret-token")
+        self.assertEqual(common.decode_handoff(out.getvalue().splitlines()[-2])[0], le_upstream)
+
     def test_curl_bootstrap_invokes_local_installer_without_ssh_or_checkout_steps(self):
         wrapper = LINUX / "install-cascade.sh"
         with tempfile.TemporaryDirectory() as temp:
@@ -131,6 +186,22 @@ class LocalInstallTests(TestCase):
         install.assert_called_once()
         self.assertIn("configure-a", node.call_args.args[0])
         self.assertEqual(json.loads(node.call_args.kwargs["payload"]), UPSTREAM)
+
+    def test_a_le_choice_uses_own_cloudflare_token_not_b_handoff(self):
+        token = common.encode_handoff(UPSTREAM, COMMIT)
+        with mock.patch.object(sys, "argv", ["install-cascade-a.py"]), \
+             mock.patch.object(common.os, "geteuid", return_value=0), \
+             mock.patch("builtins.input", side_effect=["1.0.0.1", "a.example.org", "yes", "yes"]), \
+             mock.patch.object(a_script.getpass, "getpass", side_effect=[token, "a-cf-secret"]) as hidden, \
+             mock.patch.object(common, "pinned_source", return_value=("branch", COMMIT)), \
+             mock.patch.object(common, "local_install") as install, \
+             mock.patch.object(common, "node", return_value="configured\n") as configure:
+            with redirect_stdout(io.StringIO()) as out:
+                a_script.main()
+        self.assertEqual(hidden.call_count, 2)
+        self.assertNotIn("a-cf-secret", out.getvalue())
+        self.assertEqual(install.call_args.kwargs["cloudflare_token"], "a-cf-secret")
+        self.assertEqual(json.loads(configure.call_args.kwargs["payload"]), UPSTREAM)
 
     def test_cancel_or_wrong_commit_never_installs_or_contacts_b(self):
         token = common.encode_handoff(UPSTREAM, COMMIT)

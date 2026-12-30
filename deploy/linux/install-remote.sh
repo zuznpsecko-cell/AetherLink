@@ -18,11 +18,21 @@ PREFIX="/opt/aetherlink"
 STATE_DIR="/var/lib/aetherlink"
 DOMAIN="${DOMAIN:-}"
 CF_TOKEN="${CLOUDFLARE_API_TOKEN:-}"
+# Keep the token out of child processes (apt, git, certbot, service, ...).
+unset CLOUDFLARE_API_TOKEN
+export -n CF_TOKEN
 # The pair orchestrator pins the exact deployed version on both nodes. Unset
 # variables preserve the historic origin/main behaviour for standalone installs.
 SOURCE_BRANCH="${SOURCE_BRANCH:-}"
 SOURCE_COMMIT="${SOURCE_COMMIT:-}"
 PRINT_CLIENT_CONFIG="${PRINT_CLIENT_CONFIG:-1}"
+# Cascade's on-host Python wrapper passes a Cloudflare token through stdin,
+# never argv/env. The ordinary interactive installer still prompts as before.
+if [ "${CLOUDFLARE_TOKEN_STDIN:-0}" = 1 ]; then
+  [ -z "$CF_TOKEN" ] || { echo "Token supplied twice." >&2; exit 2; }
+  IFS= read -r CF_TOKEN || { echo "Missing Cloudflare token on stdin." >&2; exit 2; }
+  [ -n "$CF_TOKEN" ] || { echo "Empty Cloudflare token." >&2; exit 2; }
+fi
 if [ -n "$SOURCE_BRANCH" ] || [ -n "$SOURCE_COMMIT" ]; then
   [[ "$SOURCE_BRANCH" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ &&
      "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || {
@@ -158,6 +168,7 @@ issue_letsencrypt() {
   # $1 = domain. Assumes certbot + plugin installed, CLOUDFLARE_API_TOKEN set.
   apt install -y --no-install-recommends certbot python3-certbot-dns-cloudflare
   install -d -m 0700 /etc/letsencrypt
+  umask 077
   printf 'dns_cloudflare_api_token = %s\n' "$CF_TOKEN" > /etc/letsencrypt/cloudflare.ini
   chmod 600 /etc/letsencrypt/cloudflare.ini
   certbot certonly --dns-cloudflare \
@@ -269,8 +280,8 @@ chgrp -R aetherlink "$PREFIX"
 chmod -R g+rX "$PREFIX"
 if [ -d /etc/letsencrypt ]; then
   chgrp -R aetherlink /etc/letsencrypt || true
-  chmod -R g+rX /etc/letsencrypt || true
-  # The Cloudflare token is not the service's business: tighten it back.
+  # Skip the DNS credential file altogether: the server must never read it.
+  find /etc/letsencrypt -path /etc/letsencrypt/cloudflare.ini -prune -o -exec chmod g+rX {} + || true
   chmod 600 /etc/letsencrypt/cloudflare.ini 2>/dev/null || true
 fi
 systemctl daemon-reload

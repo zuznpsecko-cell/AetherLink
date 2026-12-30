@@ -141,7 +141,10 @@ cargo test --locked -p aetherlink-server \
   вручную на A, раздельные PSK, проверка TLS B перед включением A, rollback
   конфигурации A при ошибке). Локальные offline-тесты в
   `deploy/linux/tests/test_cascade_pair.py` и `test_cascade_local.py`
-  (17 тестов локально). Живая проверка на VPS остаётся **PENDING**.
+  (26 офлайн-тестов локально, включая LE-режим; прогон на VPS ещё не выполнен).
+  Для DNS SNI каскадные установщики теперь позволяют выбрать Let's Encrypt
+  через Cloudflare DNS-01 с продлением Certbot; IP SAN остаётся self-signed.
+  Живая проверка на VPS остаётся **PENDING**.
 - Живая проверка с двумя VPS и сетевым capture (публичный egress A/B,
   `.ru` на зарубежном IP, `.com` на RU IP, shared IP, TCP/UDP/DNS, отказ B,
   рестарт A/B, multi-client) — **PENDING**: VPS и прав для неё нет.

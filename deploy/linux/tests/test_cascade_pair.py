@@ -119,6 +119,56 @@ class HostSideTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct-only"):
             node.export_b("203.0.113.20", "b.example.org")
 
+    def test_export_b_uses_system_trust_for_le_lineage(self):
+        doc = config()
+        doc["server"]["tls_cert"] = "/etc/letsencrypt/live/b.example.org-wildcard/fullchain.pem"
+        self.conf.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        with mock.patch.object(node, "check_certificate") as cert:
+            exported = node.export_b("8.8.4.4", "b.example.org")
+        self.assertNotIn("ca_pem", exported)
+        self.assertEqual(exported["outer_sni"], "b.example.org")
+        cert.assert_called_once()
+
+    def test_use_le_cert_updates_installer_selfsigned_and_rolls_back_on_restart_failure(self):
+        before = self.conf.read_text()
+        with mock.patch.object(node, "check_certificate") as cert, \
+             mock.patch.object(node, "service", side_effect=[RuntimeError("bad restart"), None]) as service, \
+             mock.patch.object(node.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "restored"):
+                node.use_le_cert("b.example.org")
+            self.assertEqual(self.conf.read_text(), before)
+            self.assertEqual(service.call_count, 2)
+            service.reset_mock(side_effect=True)
+            self.assertEqual(node.use_le_cert("b.example.org"), "configured")
+            self.assertEqual(node.use_le_cert("b.example.org"), "unchanged")
+            doc = yaml.safe_load(self.conf.read_text())
+            self.assertEqual(doc["server"]["tls_cert"],
+                             "/etc/letsencrypt/live/b.example.org-wildcard/fullchain.pem")
+            self.assertEqual(doc["server"]["tls_key"],
+                             "/etc/letsencrypt/live/b.example.org-wildcard/privkey.pem")
+            self.assertEqual(doc["server"]["psk"], config()["server"]["psk"])
+            cert.assert_called_with(pathlib.Path(doc["server"]["tls_cert"]), "b.example.org")
+
+    def test_use_le_cert_preserves_managed_cascade_marker(self):
+        original = self.conf.read_text()
+        self.conf.write_text(node.MARKER + original, encoding="utf-8")
+        with mock.patch.object(node, "check_certificate"), mock.patch.object(node, "service"), \
+             mock.patch.object(node.time, "sleep"):
+            self.assertEqual(node.use_le_cert("a.example.org"), "configured")
+        self.assertTrue(self.conf.read_text().startswith(node.MARKER))
+        self.assertEqual(self.conf.stat().st_mode & 0o777, 0o640)
+
+    def test_use_le_cert_refuses_custom_tls_without_mutation(self):
+        doc = config()
+        doc["server"]["tls_cert"] = "/custom/cert.pem"
+        self.conf.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        before = self.conf.read_text()
+        with mock.patch.object(node, "check_certificate"), mock.patch.object(node, "service") as service:
+            with self.assertRaisesRegex(ValueError, "custom TLS"):
+                node.use_le_cert("b.example.org")
+            self.assertEqual(self.conf.read_text(), before)
+            service.assert_not_called()
+
     def test_a_config_rollback_and_idempotence(self):
         old = self.conf.read_text()
         with mock.patch.object(node, "probe_b") as probe, mock.patch.object(node, "service") as service, \

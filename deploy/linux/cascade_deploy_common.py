@@ -2,6 +2,7 @@
 """On-host A/B setup: one copy-and-paste handoff, no SSH transport."""
 import base64
 import binascii
+import getpass
 import ipaddress
 import json
 import os
@@ -41,8 +42,41 @@ def ask_sni(address, provided=None):
     return valid_host(value)
 
 
-def confirm(role, address, sni, *, upstream=None, configure_only=False):
+def ask_tls(sni, *, mode=None, configure_only=False):
+    """Cloudflare DNS-01 is optional; passwords are never accepted on argv/env."""
+    if mode is None:
+        if configure_only:
+            mode = "selfsigned"  # Existing certificate; no issuance in this mode.
+        else:
+            try:
+                ipaddress.ip_address(sni)
+            except ValueError:
+                choice = input("Let's Encrypt через Cloudflare DNS API? [y/N]: ").strip().lower()
+                mode = "letsencrypt" if choice in ("y", "yes", "да") else "selfsigned"
+            else:
+                mode = "selfsigned"
+    if mode == "selfsigned":
+        return None
+    if mode != "letsencrypt":
+        raise ValueError("неизвестный TLS-режим")
+    try:
+        ipaddress.ip_address(sni)
+    except ValueError:
+        if "." not in sni:
+            raise ValueError("для Let's Encrypt нужен домен (DNS-имя)")
+    else:
+        raise ValueError("для Let's Encrypt нужен домен (DNS-имя), не IP")
+    if configure_only:
+        raise ValueError("Let's Encrypt недоступен с --configure-only; запустите полную установку")
+    token = getpass.getpass("Cloudflare API token (Zone:DNS:Edit, ввод скрыт): ")
+    if not token or len(token) > 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in token):
+        raise ValueError("Cloudflare API token должен быть непустым, без пробелов и управляющих символов")
+    return token
+
+
+def confirm(role, address, sni, *, upstream=None, configure_only=False, cloudflare_token=None):
     print(f"\nПлан {role}: {'настроить существующий сервер' if configure_only else 'установить/обновить сервер'} локально")
+    print("  TLS: " + ("Let's Encrypt (Cloudflare DNS-01, автоматическое продление)" if cloudflare_token else "self-signed / существующий сертификат"))
     print(f"  endpoint: {address}:443; TLS SNI: {sni}")
     if upstream:
         print(f"  B: {upstream['server_addr']}; RU через A, остальное через B (fail-closed)")
@@ -121,15 +155,27 @@ def require_root():
         raise ValueError("запустите скрипт на самом VPS через sudo python3 ... (или от root)")
 
 
-def local_install(sni, branch, commit):
-    """Install locally; the shell installer preserves an existing server.yaml."""
+def local_install(sni, branch, commit, *, cloudflare_token=None):
+    """Install locally; token is sent through stdin, never argv or environment."""
     env = os.environ.copy()
     env.update({"DOMAIN": sni, "SOURCE_BRANCH": branch, "SOURCE_COMMIT": commit,
-                "PRINT_CLIENT_CONFIG": "0", "CLOUDFLARE_API_TOKEN": "", "WORK": "/tmp/aetherlink-install"})
-    result = subprocess.run(["bash", str(HERE / "install-remote.sh"), "--yes"], cwd=REPO,
-                            env=env, stdin=subprocess.DEVNULL, check=False)
+                "PRINT_CLIENT_CONFIG": "0", "CLOUDFLARE_API_TOKEN": "", "WORK": "/tmp/aetherlink-install",
+                "CLOUDFLARE_TOKEN_STDIN": "1" if cloudflare_token else "0"})
+    command = ["bash", str(HERE / "install-remote.sh"), "--yes"]
+    if cloudflare_token:
+        result = subprocess.run(command, cwd=REPO, env=env, input=cloudflare_token + "\n",
+                                text=True, check=False)
+    else:
+        result = subprocess.run(command, cwd=REPO, env=env, stdin=subprocess.DEVNULL, check=False)
     if result.returncode:
         raise RuntimeError("локальный установщик не завершился: проверьте сообщения выше")
+    if cloudflare_token:
+        # install-remote.sh preserves server.yaml on reruns. Switch a known
+        # self-signed installation to the issued LE lineage; node rolls back
+        # if the restarted service fails. A custom TLS path is never overwritten.
+        status = node(["use-le-cert", "--sni", sni]).strip()
+        if status not in ("configured", "unchanged"):
+            raise RuntimeError("неожиданный ответ при включении сертификата Let's Encrypt")
 
 
 def require_active():

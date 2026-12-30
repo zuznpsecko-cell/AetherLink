@@ -77,6 +77,9 @@ sh -n "$hook" || { echo "certbot-deploy-hook.sh: syntax error" >&2; fail=1; }
 if ! grep -q 'chgrp -R aetherlink' "$hook"; then
   echo "certbot-deploy-hook.sh must re-apply the group after renewal" >&2; fail=1
 fi
+if ! grep -q 'chmod 600 /etc/letsencrypt/cloudflare.ini' "$hook"; then
+  echo "certbot deploy hook must keep Cloudflare API token private" >&2; fail=1
+fi
 if ! grep -q 'chgrp -R aetherlink' "$root/scripts/provision_cert_ubuntu.sh"; then
   echo "provision_cert_ubuntu.sh must re-apply the group after issuing" >&2; fail=1
 fi
